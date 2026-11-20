@@ -2135,11 +2135,11 @@ test('the jira plugin declares what the server would accept', async () => {
   assert.deepEqual(inspected.capabilities, ['NETWORK_REQUEST']);
   assert.deepEqual(
     inspected.functions.map((declared) => declared.name),
-    ['search', 'openIssue', 'comment', 'attach', 'transition', 'form', 'createIssue', 'updateIssue', 'link', 'rank', 'groupMembers', 'timeLogged', 'isMentioned'],
+    ['search', 'openIssue', 'comment', 'attach', 'transition', 'form', 'createIssue', 'updateIssue', 'link', 'rank', 'groupMembers', 'userInfo', 'timeLogged', 'isMentioned'],
   );
   assert.deepEqual(
     inspected.tools.map((declared) => declared.name),
-    ['search', 'openIssue', 'comment', 'attach', 'attachBase64', 'transition', 'form', 'createIssue', 'updateIssue', 'link', 'rank', 'groupMembers', 'timeLogged'],
+    ['search', 'openIssue', 'comment', 'attach', 'attachBase64', 'transition', 'form', 'createIssue', 'updateIssue', 'link', 'rank', 'groupMembers', 'userInfo', 'timeLogged'],
   );
   /* The project's own fields ride in a map, optional and empty by default, last. */
   const create = inspected.functions.find((declared) => declared.name === 'createIssue');
@@ -2153,7 +2153,7 @@ test('the jira plugin declares what the server would accept', async () => {
    */
   assert.deepEqual(
     inspected.objects.map((shape) => shape.name),
-    ['Search', 'Comment', 'Attached', 'Moved', 'Raised', 'Link', 'Worklog', 'LoggedDay', 'TimeLogged', 'Person', 'Members', 'Linked', 'Ranked', 'Updated', 'Field', 'Form', 'Issue'],
+    ['Search', 'Comment', 'Attached', 'Moved', 'Raised', 'Link', 'Worklog', 'LoggedDay', 'TimeLogged', 'Person', 'UserInfo', 'Members', 'Linked', 'Ranked', 'Updated', 'Field', 'Form', 'Issue'],
   );
   const issue = inspected.objects.find((shape) => shape.name === 'Issue');
   assert.equal(issue.properties.length, 14);
@@ -2175,12 +2175,12 @@ test('the jira plugin declares what the server would accept', async () => {
 
   assert.deepEqual(
     inspected.functions.map((one) => one.returnType),
-    ['Search', 'Issue', 'Comment', 'Attached', 'Moved', 'Form', 'Raised', 'Updated', 'Linked', 'Ranked', 'Members', 'TimeLogged', 'boolean'],
+    ['Search', 'Issue', 'Comment', 'Attached', 'Moved', 'Form', 'Raised', 'Updated', 'Linked', 'Ranked', 'Members', 'UserInfo', 'TimeLogged', 'boolean'],
   );
   /* A proxy carries its function's own return, so the tools agree by construction. */
   assert.deepEqual(
     inspected.tools.map((one) => one.returnType),
-    ['Search', 'Issue', 'Comment', 'Attached', 'Attached', 'Moved', 'Form', 'Raised', 'Updated', 'Linked', 'Ranked', 'Members', 'TimeLogged'],
+    ['Search', 'Issue', 'Comment', 'Attached', 'Attached', 'Moved', 'Form', 'Raised', 'Updated', 'Linked', 'Ranked', 'Members', 'UserInfo', 'TimeLogged'],
   );
   /* `Search` holds the same shape `openIssue` answers, rather than a second one. */
   const search = inspected.objects.find((shape) => shape.name === 'Search');
@@ -2923,6 +2923,79 @@ test('jira groupMembers lists a team by the id the other calls take', async () =
   } finally {
     globalThis.orknux.http.request = door;
   }
+});
+
+test('jira userInfo answers a whole profile, on Cloud and on Server', async () => {
+  const url = new URL(`../../plugins/jira/jira.js`, import.meta.url);
+  const { default: Jira } = await import(url.href);
+  const on = (jira) => {
+    const plugin = Object.create(Jira.prototype);
+    Object.defineProperty(plugin, 'settings', { value: Object.freeze({ jira }) });
+    return plugin.functions().find((one) => one.name === 'userInfo');
+  };
+  assert.throws(() => on(cloudJira).run(' '), /no user to look up/);
+
+  const asked = [];
+  const door = globalThis.orknux.http.request;
+  const answer = (status, json) => ({ status, headers: {}, body: JSON.stringify(json), json });
+  globalThis.orknux.http.request = (what) => {
+    asked.push(what.url);
+    const path = what.url.replace(/^https?:\/\/[^/]+/, '');
+    if (path.startsWith('/rest/api/2/myself')) return answer(200, { accountId: 'acc-me', name: 'me' });
+    if (path.includes('/user/search') && path.includes('Smith')) {
+      return answer(200, [{ accountId: 'a1', displayName: 'Ann Smith' }, { accountId: 'a2', displayName: 'Bo Smith' }]);
+    }
+    if (path.includes('/user/search') && path.includes('ada')) {
+      return answer(200, [{ accountId: 'acc-ada', name: 'ada', displayName: 'Ada' }]);
+    }
+    if (path.includes('/user/search')) return answer(200, []);
+    if (path.includes('accountId=nobody') || path.includes('username=nobody')) {
+      return answer(404, { errorMessages: ['Specified user does not exist or you do not have required permissions'] });
+    }
+    const cloudSide = path.includes('accountId=');
+    return answer(200, {
+      accountId: cloudSide ? decodeURIComponent(path.match(/accountId=([^&]+)/)[1]) : undefined,
+      name: cloudSide ? undefined : 'ada',
+      displayName: 'Ada',
+      emailAddress: 'ada@example.com',
+      active: true,
+      timeZone: 'Europe/Warsaw',
+      locale: 'pl_PL',
+      accountType: cloudSide ? 'atlassian' : undefined,
+      groups: { size: 2, items: [{ name: 'jira-software-users' }, { name: 'oko-team' }] },
+      applicationRoles: { size: 1, items: [{ key: 'jira-software', name: 'Jira Software' }] },
+    });
+  };
+  let cloud, me, server;
+  try {
+    cloud = on(cloudJira).run('ada');
+    me = on(cloudJira).run('me');
+    server = on(serverJira).run('ada');
+    assert.throws(() => on(cloudJira).run('Smith'), /"Smith" names 2 users: Ann Smith, Bo Smith/);
+    assert.throws(() => on(cloudJira).run('nobody'), /no Jira user matches "nobody"/);
+  } finally {
+    globalThis.orknux.http.request = door;
+  }
+
+  assert.deepEqual(cloud, {
+    id: 'acc-ada',
+    username: null,
+    name: 'Ada',
+    email: 'ada@example.com',
+    active: true,
+    timeZone: 'Europe/Warsaw',
+    locale: 'pl_PL',
+    accountType: 'atlassian',
+    groups: ['jira-software-users', 'oko-team'],
+    roles: ['Jira Software'],
+    url: 'https://x.atlassian.net/jira/people/acc-ada',
+  });
+  assert.ok(asked.includes('https://x.atlassian.net/rest/api/2/user?accountId=acc-ada&expand=groups,applicationRoles'));
+  assert.equal(me.id, 'acc-me', '"me" is whoever the connection signs in as');
+  assert.equal(server.id, 'ada');
+  assert.equal(server.username, 'ada');
+  assert.equal(server.accountType, null);
+  assert.match(server.url, /\/secure\/ViewProfile\.jspa\?name=ada$/);
 });
 
 test('a jira refusal names every field, not the first', async () => {

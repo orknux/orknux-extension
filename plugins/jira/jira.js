@@ -940,6 +940,24 @@ export default class Jira extends OrknuxPlugin {
       }),
 
       new OrknuxObject({
+        name: 'UserInfo',
+        description: 'One Jira user, as their profile has them.',
+        properties: [
+          { name: 'id', kind: 'string', description: 'What timeLogged and a user field take: the account id on Cloud, the username on Server.' },
+          { name: 'username', kind: 'string', description: 'The login name on Server and Data Center, what a [~mention] takes. Null on Cloud, which has none.' },
+          { name: 'name', kind: 'string', description: 'Their display name.' },
+          { name: 'email', kind: 'string', description: 'Their email, where Jira shows it - Cloud hides it unless their privacy settings allow.' },
+          { name: 'active', kind: 'boolean', description: 'Whether the account is still active.' },
+          { name: 'timeZone', kind: 'string', description: 'Their time zone, as Jira has it: Europe/Warsaw.' },
+          { name: 'locale', kind: 'string', description: 'Their language: pl_PL, en_US.' },
+          { name: 'accountType', kind: 'string', description: 'On Cloud: atlassian for a person, app for a bot, customer for a service desk customer. Null on Server.' },
+          { name: 'groups', kind: 'array', of: 'string', description: 'The groups they are in, by name - what groupMembers takes. Empty where the connection may not see them.' },
+          { name: 'roles', kind: 'array', of: 'string', description: 'Their application access: Jira Software, Jira Service Management…' },
+          { name: 'url', kind: 'string', description: 'Their profile, for a person to open.' },
+        ],
+      }),
+
+      new OrknuxObject({
         name: 'Members',
         description: 'Who is in a Jira group.',
         properties: [
@@ -1653,6 +1671,7 @@ in use, its entries appear here too, but its approval state does not.`,
       new OrknuxFunctionTool({ function: 'link' }),
       new OrknuxFunctionTool({ function: 'rank' }),
       new OrknuxFunctionTool({ function: 'groupMembers' }),
+      new OrknuxFunctionTool({ function: 'userInfo' }),
       new OrknuxFunctionTool({ function: 'timeLogged' }),
     ];
   }
@@ -2157,6 +2176,62 @@ in use, its entries appear here too, but its approval state does not.`,
               email: at(one, 'emailAddress'),
               active: at(one, 'active') !== false,
             })),
+          };
+        },
+      }),
+
+      new OrknuxFunction({
+        name: 'userInfo',
+        description:
+          'Who a Jira user is: their id (what timeLogged and a user field take), display name, ' +
+          'username on Server, email where Jira shows it, whether they are active, their time zone ' +
+          'and language, the groups they are in, their application access, and a link to their ' +
+          'profile. Pass "me" for whoever the connection signs in as, or a display name, a ' +
+          'username, an email or an id; a name that matches several people is refused with ' +
+          'their names, to pick one.',
+        params: [{ name: 'user', type: 'string' }],
+        returnType: 'UserInfo',
+        run: (user) => {
+          const who = typeof user === 'string' ? user.trim() : '';
+          if (who.length === 0) {
+            throw new Error('no user to look up');
+          }
+          const cloud = isCloud(this.settings);
+          const named = userOf(this.settings, who);
+          const by = cloud ? `accountId=${encodeURIComponent(named.accountId)}` : `username=${encodeURIComponent(named.name)}`;
+          let found;
+          try {
+            found = call(this.settings, { path: `/rest/api/2/user?${by}&expand=groups,applicationRoles` });
+          } catch (thrown) {
+            /*
+             * A name the search did not know falls through to "as given", which
+             * is right for an id and wrong for a typo - and Jira's 404 says only
+             * that the id does not exist, so it is said for what was asked.
+             */
+            if (/Jira answered 404/.test(thrown.message)) {
+              throw new Error(`no Jira user matches "${who}" - by name, username, email or id`);
+            }
+            throw thrown;
+          }
+          const items = (field) => {
+            const held = at(at(found, field) ?? {}, 'items');
+            return Array.isArray(held) ? held.map((one) => at(one, 'name')).filter((one) => typeof one === 'string') : [];
+          };
+          const id = cloud ? at(found, 'accountId') : at(found, 'name');
+          return {
+            id: id,
+            username: cloud ? null : at(found, 'name'),
+            name: at(found, 'displayName'),
+            email: at(found, 'emailAddress') ?? null,
+            active: at(found, 'active') !== false,
+            timeZone: at(found, 'timeZone') ?? null,
+            locale: at(found, 'locale') ?? null,
+            accountType: cloud ? at(found, 'accountType') ?? null : null,
+            groups: items('groups'),
+            roles: items('applicationRoles'),
+            url: cloud
+              ? `${root(this.settings)}/jira/people/${encodeURIComponent(id)}`
+              : `${root(this.settings)}/secure/ViewProfile.jspa?name=${encodeURIComponent(id)}`,
           };
         },
       }),

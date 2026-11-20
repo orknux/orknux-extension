@@ -22,6 +22,7 @@ behalf under `NETWORK_REQUEST` — the plugin never holds the token.
 | `link(from, relation, to)` | Links two issues, the relation said as a verb — `"depends on"`, `"blocks"`, `"relates to"` — and matched against this Jira's link types. |
 | `rank(key, before = "", after = "", topOf = "")` | Moves an issue in its board's order, as dragging its card does: directly above `before`, directly below `after`, or to the top of what the JQL `topOf` selects - `sprint = "Sprint 12"` for the top of a sprint. Jira Software's rank API, the same on Cloud and Server. |
 | `groupMembers(group)` | Who is in a Jira group, by name — the way a team is usually kept. |
+| `userInfo(user)` | Who somebody is — id, display name, username on Server, email where shown, active, time zone, language, groups, application access and a profile link. `"me"`, a name, a username, an email or an id. |
 | `timeLogged(user, from = "", to = "")` | What one person logged in Jira's work log, day by day. Both dates empty means last week, Monday to Sunday. |
 | `isMentioned(text, user = "")` | Whether a comment or description mentions a user — `[~username]` on Server, `[~accountid:…]` on Cloud. Empty means the connection's own account, so a **Function** condition can ask whether the bot was mentioned. A condition, not an agent tool. |
 
