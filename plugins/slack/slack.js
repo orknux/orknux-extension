@@ -1319,6 +1319,67 @@ function slackTool(fn) {
   });
 }
 
+const HISTORY = ['channels:history', 'groups:history', 'im:history', 'mpim:history'];
+
+/**
+ * What each of the plugin's own functions needs, on both sides: the
+ * capabilities an administrator accepts here, and the scopes Slack gave the
+ * token there - each scope group met by any one of it. Held beside the
+ * functions rather than derived, because a scope is a fact about Slack's
+ * method, not about the code calling it; README's scope table says the same.
+ */
+const NEEDS = [
+  { name: 'readThread', grants: ['SLACK_READ_THREAD'], bot: [HISTORY] },
+  { name: 'readMessage', grants: ['SLACK_READ_MESSAGE'], bot: [HISTORY] },
+  { name: 'findChannels', grants: ['SLACK_WEB_API_READ'], bot: [['channels:read', 'groups:read']] },
+  { name: 'listThreads', grants: ['SLACK_WEB_API_READ'], bot: [['channels:history', 'groups:history'], ['channels:read', 'groups:read']] },
+  { name: 'findRecent', grants: ['SLACK_WEB_API_READ'], bot: [['channels:history', 'groups:history'], ['channels:read', 'groups:read']] },
+  { name: 'findUsers', grants: ['SLACK_WEB_API_READ'], bot: [['users:read']] },
+  { name: 'channelMembers', grants: ['SLACK_WEB_API_READ'], bot: [['channels:read', 'groups:read'], ['users:read']] },
+  { name: 'whoIs', grants: ['SLACK_READ_USER'], bot: [['users:read']] },
+  { name: 'mention', grants: ['SLACK_MENTION'], bot: [['users:read']] },
+  { name: 'search', grants: ['SLACK_SEARCH'], user: [['search:read']] },
+  { name: 'post', grants: ['SLACK_POST_MESSAGE'], bot: [['chat:write']] },
+  { name: 'react', grants: ['SLACK_ADD_REACTION'], bot: [['reactions:write']] },
+  { name: 'upload', grants: ['SLACK_UPLOAD_FILE'], bot: [['files:write']] },
+  { name: 'uploadBinary', grants: ['SLACK_UPLOAD_FILE'], bot: [['files:write']] },
+  { name: 'uploadFromUrl', grants: ['SLACK_UPLOAD_FILE', 'NETWORK_REQUEST'], bot: [['files:write']] },
+  { name: 'remoteFile', grants: ['SLACK_UPLOAD_FILE'], bot: [['remote_files:write'], ['remote_files:share']] },
+  { name: 'listAttachments', grants: ['SLACK_WEB_API_READ'], bot: [['files:read'], HISTORY] },
+  { name: 'readAttachment', grants: ['SLACK_WEB_API_READ'], bot: [['files:read']] },
+];
+
+/** A scope group as a person would ask for it: one scope, or "one of" several. */
+function scopeWanted(group) {
+  return group.length === 1 ? group[0] : `one of ${group.join(', ')}`;
+}
+
+/**
+ * Whether one function will work, and what it lacks, from what is known.
+ * `ready` is null where something it depends on could not be read - an
+ * unknown is not a yes, and a model told "ready" would stop looking.
+ */
+function accessFor(need, granted, bot, user) {
+  // bot and user: { held: true | false | null, scopes: string[] | null }
+  const missing = [];
+  let unknown = false;
+  for (const grant of need.grants) {
+    if (granted === null) unknown = true;
+    else if (!granted.includes(grant)) missing.push(`${grant} accepted on the Slack plugin's page in Orknux`);
+  }
+  for (const group of need.bot ?? []) {
+    if (bot.held === false) missing.push(`a bot token (xoxb-) on the connection, with ${scopeWanted(group)}`);
+    else if (bot.scopes === null) unknown = true;
+    else if (!group.some((scope) => bot.scopes.includes(scope))) missing.push(`bot token scope ${scopeWanted(group)}`);
+  }
+  for (const group of need.user ?? []) {
+    if (user.held === false) missing.push(`a user token on the connection, with ${scopeWanted(group)}`);
+    else if (user.scopes === null) unknown = true;
+    else if (!group.some((scope) => user.scopes.includes(scope))) missing.push(`user token scope ${scopeWanted(group)}`);
+  }
+  return { name: need.name, ready: missing.length > 0 ? false : unknown ? null : true, missing: missing };
+}
+
 function through(call, asked, configured) {
   const first = call(asked || configured);
   if (first.error === undefined || !asked || asked === configured) return first;
@@ -1651,6 +1712,68 @@ export default class Slack extends OrknuxPlugin {
               'Why complete is false, in words to repeat rather than guess: more history, threads not ' +
               'opened yet, a channel refused, more matches than limit. Null when it is complete.',
           },
+        ],
+      }),
+
+      new OrknuxObject({
+        name: 'SlackToolAccess',
+        description: 'Whether one of the Slack tools will work, and what it lacks.',
+        properties: [
+          { name: 'name', kind: 'string', description: 'The function; the tool is slack_ and this.' },
+          {
+            name: 'ready',
+            kind: 'boolean',
+            description: 'True when everything it needs is there; false when something is missing; null when something could not be read.',
+          },
+          { name: 'missing', kind: 'array', of: 'string', description: 'What would make it work, each said as what to grant and where.' },
+        ],
+      }),
+
+      new OrknuxObject({
+        name: 'SlackChannelAccess',
+        description: 'What the bot can do in one channel.',
+        properties: [
+          { name: 'id', kind: 'string', description: 'The C… or G… id.' },
+          { name: 'name', kind: 'string', description: 'Its name, without the #.' },
+          { name: 'private', kind: 'boolean', description: 'A private channel is seen only once the bot is invited.' },
+          { name: 'archived', kind: 'boolean', description: 'Nothing can be posted to an archived channel.' },
+          { name: 'member', kind: 'boolean', description: 'Whether the bot is in it - what reading its history needs.' },
+          { name: 'canRead', kind: 'boolean', description: 'Whether its messages and threads can be read: the bot in it, and a history scope. Null where the scopes are unknown.' },
+          { name: 'canPost', kind: 'boolean', description: 'Whether a message can be posted there: chat:write and the bot in it, or chat:write.public for a public one. Null where the scopes are unknown.' },
+        ],
+      }),
+
+      new OrknuxObject({
+        name: 'SlackPermissions',
+        description: 'What the Slack tools may do through one connection: what Orknux granted, and what Slack granted the token.',
+        properties: [
+          { name: 'team', kind: 'string', description: 'The Slack workspace the connection is in.' },
+          { name: 'url', kind: 'string', description: "The Slack workspace's address." },
+          { name: 'bot', kind: 'string', description: "The bot's user name in Slack." },
+          { name: 'botUserId', kind: 'string', description: "The bot's U… id." },
+          {
+            name: 'granted',
+            kind: 'array',
+            of: 'string',
+            description: "The capabilities accepted on the plugin's page in Orknux. Null on a server too old to say.",
+          },
+          {
+            name: 'notGranted',
+            kind: 'array',
+            of: 'string',
+            description: 'What the plugin asks for and was not accepted; an administrator accepts it on the plugin\'s page.',
+          },
+          {
+            name: 'botScopes',
+            kind: 'array',
+            of: 'string',
+            description: 'The scopes Slack gave the bot token. Null where they could not be read - see notes.',
+          },
+          { name: 'userToken', kind: 'boolean', description: 'Whether the connection holds a user token, which only search uses.' },
+          { name: 'userScopes', kind: 'array', of: 'string', description: 'The user token\'s scopes; null without one, or where they could not be read.' },
+          { name: 'tools', kind: 'array', of: 'SlackToolAccess', description: 'Each Slack tool: ready, or what it lacks.' },
+          { name: 'channel', kind: 'object', of: 'SlackChannelAccess', description: 'The channel asked about; null where none was.' },
+          { name: 'notes', kind: 'array', of: 'string', description: 'What could not be checked, and why - to repeat rather than guess.' },
         ],
       }),
 
@@ -2419,6 +2542,7 @@ it notifies nobody else.`,
       }),
       new OrknuxFunctionTool({ function: 'toSlack' }),
       slackTool(fn('react')),
+      slackTool(fn('permissions')),
       slackTool(fn('search')),
       new OrknuxFunctionTool({ function: 'findRecent' }),
       /*
@@ -3205,6 +3329,169 @@ it notifies nobody else.`,
             throw new Error(`could not add the reaction: ${done.error}`);
           }
           return true;
+        },
+      }),
+
+      new OrknuxFunction({
+        name: 'permissions',
+        description:
+          'Checks what the Slack tools may do, before trying: which capabilities Orknux granted the ' +
+          'plugin, which scopes Slack gave the connection\'s bot token (and its user token, which ' +
+          'only search uses), and from those, each Slack tool marked ready or with what it lacks - ' +
+          'said as what to grant and where, to pass on to a person. Name a channel - a name, #name ' +
+          'or id - to also learn whether the bot is in it and can read and post there. Reads ' +
+          'nothing but the token\'s own description and, for a channel, its info; sends nothing. ' +
+          'Use it when a Slack tool was refused, or before telling somebody what you can do in ' +
+          'Slack. Pass the connection the event came in on, or an empty string to use the configured one.',
+        params: [
+          { name: 'connection', type: 'string' },
+          { name: 'channel', type: 'string', required: false, default: '' },
+        ],
+        returnType: 'SlackPermissions',
+        run: (connection, channel) => {
+          const notes = [];
+          const declared = this.capabilities();
+          const granted = typeof orknux.granted === 'function' ? orknux.granted() : null;
+          if (granted === null) {
+            notes.push("this Orknux server does not say which capabilities the plugin was granted; it needs 1.4.7 or later");
+          }
+          const notGranted = granted === null ? [] : declared.filter((one) => !granted.includes(one));
+
+          const ask = (method, args, as) =>
+            through(
+              (use) => orknux.slack.api(use, method, args, as === 'user' ? { as: 'user' } : undefined),
+              connection,
+              this.settings.slack,
+            );
+
+          const answer = {
+            team: null,
+            url: null,
+            bot: null,
+            botUserId: null,
+            granted: granted,
+            notGranted: notGranted,
+            botScopes: null,
+            userToken: false,
+            userScopes: null,
+            tools: [],
+            channel: null,
+            notes: notes,
+          };
+
+          const reading = granted === null || granted.includes('SLACK_WEB_API_READ');
+          let botHeld = null;
+          if (!reading) {
+            notes.push("the token's scopes cannot be read until SLACK_WEB_API_READ is accepted on the Slack plugin's page");
+          } else {
+            const who = ask('auth.test', {});
+            if (who.error !== undefined && /no bot token|app-level token/.test(who.error)) {
+              botHeld = false;
+              notes.push(`the connection holds no bot token to call Slack with: ${who.error}`);
+            } else if (who.error !== undefined) {
+              notes.push(`Slack did not describe the bot token: ${who.error}`);
+            } else {
+              botHeld = true;
+              answer.team = at(who.json, 'team') ?? null;
+              answer.url = at(who.json, 'url') ?? null;
+              answer.bot = at(who.json, 'user') ?? null;
+              answer.botUserId = at(who.json, 'user_id') ?? null;
+              if (Array.isArray(who.scopes)) {
+                answer.botScopes = who.scopes;
+              } else {
+                notes.push("this Orknux server does not pass on the token's scopes; it needs 1.4.7 or later");
+              }
+            }
+            const person = ask('auth.test', {}, 'user');
+            if (person.error === undefined) {
+              answer.userToken = true;
+              answer.userScopes = Array.isArray(person.scopes) ? person.scopes : null;
+            } else if (!/no user token/.test(person.error)) {
+              answer.userToken = true;
+              notes.push(`Slack did not describe the user token: ${person.error}`);
+            }
+          }
+
+          const user = { held: reading ? answer.userToken : null, scopes: answer.userScopes };
+          const bot = { held: botHeld, scopes: answer.botScopes };
+          answer.tools = NEEDS.map((need) => accessFor(need, granted, bot, user));
+
+          const asked =
+            typeof channel === 'string'
+              ? channel.trim().replace(/^<#/, '').replace(/>$/, '').split('|')[0].replace(/^#/, '')
+              : '';
+          if (asked.length > 0) {
+            if (!reading) {
+              notes.push(`#${asked} cannot be looked at until SLACK_WEB_API_READ is accepted`);
+            } else {
+              let id = /^[CGD][A-Z0-9]+$/.test(asked) ? asked : null;
+              let looked = id !== null;
+              /*
+               * Through the connection asked about, as everything else here is:
+               * the bot's own channels first, then the directory, a page at a time.
+               */
+              for (const method of id === null && botHeld !== false ? ['users.conversations', 'conversations.list'] : []) {
+                let cursor = '';
+                for (let page = 0; page < DIRECTORY && id === null; page += 1) {
+                  const listed = ask(method, {
+                    types: 'public_channel,private_channel',
+                    exclude_archived: 'true',
+                    limit: '1000',
+                    cursor: cursor,
+                  });
+                  if (listed.error !== undefined) {
+                    notes.push(`#${asked} could not be looked for with ${method}: ${listed.error}`);
+                    break;
+                  }
+                  looked = true;
+                  const found = (at(listed.json, 'channels') ?? []).find((one) => at(one, 'name') === asked);
+                  if (found !== undefined) id = at(found, 'id');
+                  cursor = String(at(at(listed.json, 'response_metadata') ?? {}, 'next_cursor') ?? '');
+                  if (cursor.length === 0) break;
+                }
+                if (id !== null) break;
+              }
+              if (id === null && looked) {
+                notes.push(`there is no channel called #${asked} that the bot can see; a private channel is seen only once the bot is invited`);
+              } else if (id !== null) {
+                const info = ask('conversations.info', { channel: id });
+                if (info.error !== undefined) {
+                  notes.push(
+                    /channel_not_found/.test(info.error)
+                      ? `the bot cannot see ${asked}: a private channel needs the bot invited to it`
+                      : `Slack did not describe ${asked}: ${info.error}`,
+                  );
+                } else {
+                  const held = at(info.json, 'channel') ?? {};
+                  const member = at(held, 'is_member') === true;
+                  const isPrivate = at(held, 'is_private') === true;
+                  const archived = at(held, 'is_archived') === true;
+                  const scopes = answer.botScopes;
+                  const has = (scope) => scopes !== null && scopes.includes(scope);
+                  const history = isPrivate ? 'groups:history' : 'channels:history';
+                  answer.channel = {
+                    id: id,
+                    name: at(held, 'name') ?? asked,
+                    private: isPrivate,
+                    archived: archived,
+                    member: member,
+                    canRead: scopes === null ? null : member && has(history),
+                    canPost:
+                      scopes === null
+                        ? null
+                        : !archived && has('chat:write') && (member || (!isPrivate && has('chat:write.public'))),
+                  };
+                  if (!member) {
+                    notes.push(
+                      `the bot is not in #${answer.channel.name}: invite it there (/invite @${answer.bot ?? 'the bot'}) to read it` +
+                        (isPrivate ? ' or post to it' : has('chat:write.public') ? '' : ', and to post without chat:write.public'),
+                    );
+                  }
+                }
+              }
+            }
+          }
+          return answer;
         },
       }),
 

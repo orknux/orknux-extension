@@ -819,7 +819,12 @@ export type SlackHostedFile =
  * and `json` is its whole answer, `needed` and all.
  */
 export type SlackApiAnswer =
-  | { json: { ok: true; [field: string]: any }; error?: undefined }
+  | {
+      json: { ok: true; [field: string]: any };
+      error?: undefined;
+      /** The token's scopes, from Slack's `x-oauth-scopes`; absent on a server before 1.4.7. */
+      scopes?: string[];
+    }
   | { error: string; json?: { ok: false; error?: string; [field: string]: any } };
 
 /**
@@ -1171,6 +1176,7 @@ export interface OrknuxHelpers {
         | 'conversations.history'
         | 'conversations.replies'
         | 'conversations.members'
+        | 'conversations.info'
         | 'users.list'
         | 'users.lookupByEmail'
         | 'files.info',
@@ -1461,6 +1467,14 @@ export interface OrknuxHelpers {
    * (`query`, `limit`); `group` one group's members and lag (`name`). Needs
    * `KAFKA_READ_METADATA`; a refusal is `{ error }`, in words.
    */
+  /**
+   * The capabilities this plugin was granted, by name and sorted - read off
+   * what the server bound, so a name here is a call that will not be refused
+   * for want of a grant. Reaches nothing and needs no grant. Absent on a
+   * server before 1.4.7, so check it is a function before calling it.
+   */
+  granted?(): string[];
+
   kafka: {
     metadata(
       connection: { id: number | string } | number | string,

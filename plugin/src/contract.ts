@@ -523,6 +523,8 @@ function ungrantedHelpers(): OrknuxHelpers {
         error: 'there is no renderer here: only a call made inside the sandbox can read one',
       }),
     },
+    /* Outside the sandbox nothing was granted. */
+    granted: (): string[] => [],
     /* No cluster to ask outside the server, said as the server's own doors say a refusal. */
     kafka: {
       metadata: (): { error: string } => ({

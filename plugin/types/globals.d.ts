@@ -148,7 +148,12 @@ type SlackHostedFile =
  * and `json` is its whole answer, `needed` and all.
  */
 type SlackApiAnswer =
-  | { json: { ok: true; [field: string]: any }; error?: undefined }
+  | {
+      json: { ok: true; [field: string]: any };
+      error?: undefined;
+      /** The token's scopes, from Slack's `x-oauth-scopes`; absent on a server before 1.4.7. */
+      scopes?: string[];
+    }
   | { error: string; json?: { ok: false; error?: string; [field: string]: any } };
 
 /**
@@ -541,6 +546,8 @@ declare const orknux: {
         | 'users.conversations'
         | 'conversations.history'
         | 'conversations.replies'
+        | 'conversations.members'
+        | 'conversations.info'
         | 'users.list'
         | 'users.lookupByEmail'
         | 'files.info',
@@ -836,6 +843,14 @@ declare const orknux: {
      */
     htmlFromPdf(pdf: string, from?: number, to?: number): OrknuxPdfHtml;
   };
+
+  /**
+   * The capabilities this plugin was granted, by name and sorted - read off
+   * what the server bound, so a name here is a call that will not be refused
+   * for want of a grant. Reaches nothing and needs no grant. Absent on a
+   * server before 1.4.7, so check it is a function before calling it.
+   */
+  granted?(): string[];
 
   kafka: {
     /**

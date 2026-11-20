@@ -774,6 +774,7 @@ test('the slack plugin declares what the server would accept', async () => {
       'post',
       'toSlack',
       'react',
+      'permissions',
       'search',
       'findRecent',
       'mention',
@@ -806,6 +807,7 @@ test('the slack plugin declares what the server would accept', async () => {
       'post',
       'toSlack',
       'react',
+      'permissions',
       'search',
       'findRecent',
       'upload',
@@ -874,7 +876,7 @@ test('the slack plugin declares what the server would accept', async () => {
      * optional, so the server can show a model which Slacks it holds; the
      * function behind keeps its text connection first for workflows.
      */
-    if (['readMessage', 'whoIs', 'mention', 'readThread', 'react', 'search'].includes(declared.name)) {
+    if (['readMessage', 'whoIs', 'mention', 'readThread', 'react', 'permissions', 'search'].includes(declared.name)) {
       assert.equal(declared.proxyOf, null, `the agents' ${declared.name} is its own tool`);
       const behind = inspected.functions.find((one) => one.name === declared.name);
       const last = declared.params.at(-1);
@@ -5485,6 +5487,96 @@ test('slack reads an alert card as what it says', async () => {
     threads.threads[0].text,
     '*#4211: Disk full on db-1* (https://acme.app.opsgenie.com/alert/detail/abc)\nPriority: P1\nButtons: [Acknowledge] [Close]',
   );
+});
+
+test('slack says what its tools may do: the grants, the token scopes, and a channel', async () => {
+  const url = new URL(`../../plugins/slack/slack.js`, import.meta.url);
+  const { default: Slack } = await import(url.href);
+
+  const plugin = Object.create(Slack.prototype);
+  Object.defineProperty(plugin, 'settings', { value: Object.freeze({ slack: { id: 7, type: 'SLACK' } }) });
+  const call = (name) => plugin.functions().find((one) => one.name === name);
+
+  const door = globalThis.orknux.slack.api;
+  const granted = globalThis.orknux.granted;
+  let full;
+  let bare;
+  let tokenless;
+  let old;
+  try {
+    /* Everything but uploads accepted; a bot with read and write, no reactions; a user token without search. */
+    globalThis.orknux.granted = () =>
+      plugin.capabilities().filter((one) => one !== 'SLACK_UPLOAD_FILE').sort();
+    globalThis.orknux.slack.api = (_connection, method, args, options) => {
+      if (method === 'auth.test' && options?.as === 'user') {
+        return { json: { ok: true, user: 'ada' }, scopes: ['users:read'] };
+      }
+      if (method === 'auth.test') {
+        return {
+          json: { ok: true, team: 'Acme', url: 'https://acme.slack.com/', user: 'orknux', user_id: 'UBOT' },
+          scopes: ['channels:history', 'channels:read', 'chat:write', 'users:read', 'files:read'],
+        };
+      }
+      if (method === 'users.conversations') return { json: { ok: true, channels: [] } };
+      if (method === 'conversations.list') {
+        return { json: { ok: true, channels: [{ id: 'C9', name: 'general' }], response_metadata: { next_cursor: '' } } };
+      }
+      if (method === 'conversations.info') {
+        return { json: { ok: true, channel: { id: args.channel, name: 'general', is_member: false, is_private: false } } };
+      }
+      return { error: 'unexpected ' + method };
+    };
+    full = call('permissions').run('', '#general');
+
+    /* A user token absent, and a server too old to pass on scopes or grants. */
+    globalThis.orknux.slack.api = (_connection, method, _args, options) =>
+      options?.as === 'user'
+        ? { error: 'Reading Slack has no user token stored' }
+        : { json: { ok: true, team: 'Acme', user: 'orknux', user_id: 'UBOT' } };
+    bare = call('permissions').run('', '');
+    globalThis.orknux.slack.api = (_connection, _method, _args, options) => ({
+      error: `Reading Slack has no ${options?.as === 'user' ? 'user' : 'bot'} token stored`,
+    });
+    tokenless = call('permissions').run('', '#general');
+    delete globalThis.orknux.granted;
+    old = call('permissions').run('', '');
+  } finally {
+    globalThis.orknux.slack.api = door;
+    globalThis.orknux.granted = granted;
+  }
+
+  const tool = (answer, name) => answer.tools.find((one) => one.name === name);
+  assert.equal(full.team, 'Acme');
+  assert.equal(full.bot, 'orknux');
+  assert.deepEqual(full.notGranted, ['SLACK_UPLOAD_FILE']);
+  assert.equal(full.userToken, true);
+  assert.deepEqual(tool(full, 'post'), { name: 'post', ready: true, missing: [] });
+  assert.deepEqual(tool(full, 'react').missing, ['bot token scope reactions:write']);
+  assert.deepEqual(tool(full, 'search').missing, ['user token scope search:read']);
+  assert.deepEqual(tool(full, 'uploadBinary').missing, [
+    "SLACK_UPLOAD_FILE accepted on the Slack plugin's page in Orknux",
+    'bot token scope files:write',
+  ]);
+  assert.deepEqual(tool(full, 'readThread'), { name: 'readThread', ready: true, missing: [] });
+  assert.deepEqual(full.channel, {
+    id: 'C9', name: 'general', private: false, archived: false, member: false, canRead: false, canPost: false,
+  });
+  assert.match(full.notes.join(' '), /the bot is not in #general: invite it there \(\/invite @orknux\)/);
+
+  assert.equal(bare.userToken, false);
+  assert.deepEqual(tool(bare, 'search').missing, ['a user token on the connection, with search:read']);
+  assert.equal(bare.botScopes, null);
+  assert.equal(tool(bare, 'post').ready, null, 'unknown scopes are not a yes');
+  assert.match(bare.notes.join(' '), /does not pass on the token's scopes/);
+  assert.equal(bare.channel, null);
+
+  assert.deepEqual(tool(tokenless, 'post').missing, ['a bot token (xoxb-) on the connection, with chat:write']);
+  assert.equal(tokenless.channel, null);
+  assert.match(tokenless.notes.join(' '), /holds no bot token/);
+  assert.deepEqual(tokenless.notes, ['the connection holds no bot token to call Slack with: Reading Slack has no bot token stored'], 'a channel not looked for is neither missing nor asked about');
+
+  assert.equal(old.granted, null);
+  assert.match(old.notes.join(' '), /does not say which capabilities/);
 });
 
 test('the kafka plugin declares what the server would accept', async () => {
