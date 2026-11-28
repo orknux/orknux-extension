@@ -101,23 +101,37 @@ test('the github plugin declares what the server would accept', async () => {
   assert.deepEqual(validate(inspected), []);
 
   /*
-   * All three credentials are secrets: a typed-in value is refused by the
-   * server. None is required, because the plugin has two halves — a
-   * webhook-only workspace never sets a token, an API-only one never sets the
-   * secret — and the classic token is only for a build status the
-   * fine-grained one was refused.
+   * GitHub is reached through connections of the plugin's own kind - the
+   * fine-grained token's and the classic one's - and the three parameters
+   * they replaced stay, deprecated and last, for an installation set up
+   * before 1.13.0. None is required, because the plugin has two halves — a
+   * webhook-only workspace never sets a connection, an API-only one never
+   * sets the secret.
    */
   assert.deepEqual(
-    inspected.parameters.map((parameter) => parameter.name),
-    ['webhookSecret', 'token', 'classicToken', 'defaultModel', 'organization', 'apiUrl'],
+    inspected.connectionTypes.map((kind) => [kind.name, kind.label, kind.defaultUrl, kind.checks]),
+    [['github', 'GitHub', 'https://api.github.com', true]],
+  );
+  assert.deepEqual(
+    inspected.parameters.map((parameter) => [parameter.name, parameter.type, parameter.connectionType ?? null]),
+    [
+      ['github', 'connection', 'github'],
+      ['githubClassic', 'connection', 'github'],
+      ['webhookSecret', 'string', null],
+      ['defaultModel', 'string', null],
+      ['organization', 'string', null],
+      ['token', 'string', null],
+      ['classicToken', 'string', null],
+      ['apiUrl', 'string', null],
+    ],
   );
   assert.deepEqual(
     inspected.parameters.map((parameter) => parameter.secret),
-    [true, true, true, false, false, false],
+    [false, false, true, false, false, true, true, false],
   );
   assert.deepEqual(
     inspected.parameters.map((parameter) => parameter.required),
-    [false, false, false, false, false, false],
+    [false, false, false, false, false, false, false, false],
   );
 
   assert.deepEqual(inspected.permissions, ['TEXT_ENCODING']);
@@ -709,22 +723,136 @@ test('github buildStatus asks again with the classic token where the fine-graine
     };
     withSettings({ token: 'github_pat_fine', classicToken: 'ghp_classic', organization: 'acme' }).run('', 'api', 'abc');
     assert.ok(asked.every((one) => one.headers.authorization === 'Bearer github_pat_fine'));
+
+    /* The same fallback through the two connections that replaced the tokens. */
+    asked = [];
+    globalThis.orknux.http.request = (what) => {
+      asked.push(what);
+      if (what.url.endsWith('/status')) {
+        return what.headers.authorization === 'Bearer ghp_classic' ? green : refused;
+      }
+      return runs;
+    };
+    const connected = withSettings({
+      github: githubConnection('https://api.github.com', 'github_pat_fine'),
+      githubClassic: githubConnection('https://api.github.com', 'ghp_classic'),
+      organization: 'acme',
+    }).run('', 'api', 'abc');
+    assert.equal(connected.overall, 'success');
+    assert.deepEqual(carried(), [
+      'Bearer github_pat_fine status',
+      'Bearer ghp_classic status',
+      'Bearer github_pat_fine check-runs?per_page=100',
+    ]);
   } finally {
     globalThis.orknux.http.request = door;
   }
 });
 
-test('a github api call without a token is a thrown sentence, not a request', async () => {
+test('a github api call without a connection is a thrown sentence, not a request', async () => {
   /*
-   * The token is optional at load so the webhook half can stand alone — which
-   * makes "unset but called" a case every API function has to answer well:
-   * with the parameter's name, before anything reaches for the network.
+   * The connection is optional at load so the webhook half can stand alone —
+   * which makes "unset but called" a case every API function has to answer
+   * well: with the parameter's name, before anything reaches for the network.
    */
   const url = new URL(`../../plugins/github/github.js`, import.meta.url);
   const { default: Github } = await import(url.href);
   const declared = new Github().functions().find((one) => one.name === 'searchPulls');
 
-  assert.throws(() => declared.run('anything', 0), /token parameter is not set/);
+  assert.throws(() => declared.run('anything', 0), /github parameter is not set - point it at a GitHub connection/);
+});
+
+/*
+ * A GitHub connection as the server hands one to the plugin that declared its
+ * kind: the handle, plus the address and the headers to send.
+ */
+const githubConnection = (url, token) =>
+  Object.freeze({
+    id: 3,
+    type: 'HTTP',
+    pluginType: 'github/github',
+    url,
+    authType: 'BEARER_TOKEN',
+    secret: token,
+    headers: Object.freeze({ Authorization: 'Bearer ' + token }),
+  });
+
+test('github asks the connection it is pointed at, and the old token only while there is none', async () => {
+  const url = new URL(`../../plugins/github/github.js`, import.meta.url);
+  const { default: Github } = await import(url.href);
+  const withSettings = (settings, name) => {
+    const plugin = Object.create(Github.prototype);
+    Object.defineProperty(plugin, 'settings', { value: Object.freeze(settings) });
+    return plugin.functions().find((one) => one.name === name);
+  };
+
+  const asked = [];
+  const door = globalThis.orknux.http.request;
+  try {
+    globalThis.orknux.http.request = (what) => {
+      asked.push(what);
+      if (what.url.endsWith('/graphql')) {
+        return { status: 200, headers: {}, body: '{}', json: { data: {} } };
+      }
+      return { status: 200, headers: {}, body: '{}', json: { total_count: 0, items: [] } };
+    };
+
+    /* An Enterprise Server connection: its address is the API root, its header the credential - sent once. */
+    const ghes = githubConnection('https://ghes.example.com/api/v3/', 'ghp_conn');
+    withSettings({ github: ghes, token: 'stale', apiUrl: 'https://old.example.com' }, 'searchPulls').run('bug', 5);
+    assert.ok(asked[0].url.startsWith('https://ghes.example.com/api/v3/search/issues?'), asked[0].url);
+    assert.equal(asked[0].headers.authorization, 'Bearer ghp_conn');
+    assert.ok(!('Authorization' in asked[0].headers), 'the connection header is not sent twice under two spellings');
+
+    /* And an installation set up before the connection still reads its old token and root. */
+    asked.length = 0;
+    withSettings({ token: 'ghp_old', apiUrl: 'https://old.example.com/api/v3' }, 'searchPulls').run('bug', 5);
+    assert.ok(asked[0].url.startsWith('https://old.example.com/api/v3/search/issues?'), asked[0].url);
+    assert.equal(asked[0].headers.authorization, 'Bearer ghp_old');
+  } finally {
+    globalThis.orknux.http.request = door;
+  }
+
+  /* A connection that is not of the plugin's kind arrives as a bare handle, and is refused in words. */
+  assert.throws(
+    () => withSettings({ github: { id: 9, type: 'HTTP' } }, 'searchPulls').run('bug', 5),
+    /not a GitHub connection of this plugin's kind/,
+  );
+  /* And one with no credential would ask as nobody, so it is refused too. */
+  assert.throws(
+    () =>
+      withSettings({ github: { ...githubConnection('https://api.github.com', 'x'), headers: {} } }, 'searchPulls').run(
+        'bug',
+        5,
+      ),
+    /sends no credential/,
+  );
+});
+
+test('the github connection check says whose token it is, and what GitHub refused', async () => {
+  const inspected = await inspect(shipped('github'));
+  assert.equal(inspected.connectionTypes[0].checks, true);
+
+  const url = new URL(`../../plugins/github/github.js`, import.meta.url);
+  const { default: Github } = await import(url.href);
+  const check = new Github().connectionTypes()[0].check;
+  const connection = githubConnection('https://api.github.com', 'ghp_x');
+
+  const door = globalThis.orknux.http.request;
+  try {
+    globalThis.orknux.http.request = (what) => {
+      assert.equal(what.url, 'https://api.github.com/user');
+      assert.equal(what.headers.authorization, 'Bearer ghp_x');
+      return { status: 200, headers: {}, body: '{}', json: { login: 'octocat' } };
+    };
+    assert.deepEqual(check(connection), { ok: true, message: 'Signed in as octocat' });
+
+    globalThis.orknux.http.request = () => ({ status: 401, headers: {}, body: '{}', json: { message: 'Bad credentials' } });
+    assert.equal(check(connection).ok, false);
+    assert.match(check(connection).message, /refused the token/);
+  } finally {
+    globalThis.orknux.http.request = door;
+  }
 });
 
 test('the slack plugin declares what the server would accept', async () => {

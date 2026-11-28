@@ -1,7 +1,7 @@
 /*
  * GitHub, as a plugin.
  *
- * GitHub is not a connection type and there is no GitHub trigger. What this
+ * There is no GitHub trigger. What this
  * installation already had was a webhook trigger that answers on a path, checks
  * an arriving body against a shape, and asks a function whether the caller may
  * start anything. The first half of this file is that function, and knows
@@ -41,26 +41,40 @@
  * commits, builds, files, comments, and the Copilot agent tasks — and a plugin
  * has no network, deliberately and permanently. So each call is made by the
  * *server* on the plugin's behalf, under the NETWORK_REQUEST capability a
- * person accepted, authenticated with the `token` parameter: a fine-grained
- * personal access token (or a GitHub App user token) with read access to the
+ * person accepted, against the GitHub connection the `github` parameter names:
+ * a connection of the kind this plugin declares, holding the API root as its
+ * address and a Bearer token as its credential - a fine-grained personal
+ * access token (or a GitHub App user token) with read access to the
  * repositories it should see, and write access to pull requests where the
- * commenting and the agent tasks are wanted. Declared as a secret, so it lives
- * in a workspace variable, never typed into a page.
+ * commenting and the agent tasks are wanted.
  *
- * `classicToken` is a second credential for one corner of the API. The commit
+ * `githubClassic` names a second connection, for one corner of the API. The commit
  * status endpoints refuse a fine-grained token in setups a classic token
  * still reads: a token minted without the commit statuses or checks
  * permission draws a 403, and one an organization has not approved draws a
  * 404, since GitHub will not admit the repository exists to it. So
- * `buildStatus` asks under `token` first and, on either, asks again under the
- * classic one. Nothing else reaches for it, and a workspace whose
- * fine-grained token reads builds fine never sets it.
+ * `buildStatus` asks under the `github` connection first and, on either, asks
+ * again under the classic one. Nothing else reaches for it, and a workspace
+ * whose fine-grained token reads builds fine never sets it. A second
+ * connection rather than a second field because a connection holds one
+ * secret, and a header value is not one: it is shown on the connection's page.
  *
  * `organization` is the owner every function falls back to when a call does not
  * name one — so "search the backlog" does not need the org spelled into every
  * query — and search queries that do not say where to look are scoped to it.
- * `apiUrl` points the whole surface at a GitHub Enterprise Server instead of
- * api.github.com.
+ * A GitHub Enterprise Server is a connection whose address is its API root,
+ * `https://ghes.example.com/api/v3`, instead of api.github.com.
+ *
+ * ## Why a connection and not three settings
+ *
+ * The API root and both tokens used to be the plugin's own parameters - `apiUrl`,
+ * `token`, `classicToken` - so a workspace reached exactly one GitHub and its
+ * credentials sat on the plugin's page. A connection is where a workspace
+ * already keeps hosts: encrypted, checked, one row per host, so github.com and
+ * an Enterprise Server can sit side by side. The three parameters are still
+ * read where no connection is set, so an installation configured before 1.13.0
+ * keeps working after the update; they are deprecated and will go in a later
+ * release, the way the Slack plugin's own tokens did.
  *
  * The agent-task functions drive GitHub's Copilot cloud agent. That API is in
  * public preview and only answers a *user* token — a GitHub App installation
@@ -154,6 +168,24 @@ function hexToBase64(hex) {
   return written;
 }
 
+/** The connection form's setup page, as markdown. */
+const GUIDE = `Reaching GitHub's API takes a token, and this connection keeps it encrypted.
+
+1. **URL**: \`https://api.github.com\`, or for a GitHub Enterprise Server its API root,
+   \`https://ghes.example.com/api/v3\`.
+2. **Authentication**: Bearer token.
+3. **Token**: a fine-grained personal access token, from GitHub's *Settings → Developer
+   settings → Personal access tokens*, with read access to the repositories the workspace
+   should see - and Pull requests: write, where commenting and Copilot agent tasks are
+   wanted. A GitHub App user token works too; the agent-task functions answer only a user
+   token.
+
+Where an organization has not approved fine-grained tokens, or one cannot read commit
+statuses, add a second connection holding a classic token with \`repo\` scope and point the
+plugin's \`githubClassic\` parameter at it. Only \`buildStatus\` falls back to it.
+
+The check signs in and says whose token this is.`;
+
 export default class Github extends OrknuxPlugin {
 
   id() {
@@ -167,6 +199,28 @@ export default class Github extends OrknuxPlugin {
   parameters() {
     return [
       new OrknuxParameter({
+        name: 'github',
+        description:
+          'Which GitHub to ask: a GitHub connection, holding the API root and a Bearer token - ' +
+          'a fine-grained PAT or App user token. The agent-task functions only answer a user token.',
+        type: 'connection',
+        connectionType: 'github',
+        // Optional: a workspace that only verifies webhook deliveries never calls
+        // the API, and one set up before 1.13.0 still has the old token below.
+        // Every API function says so when neither is set.
+        required: false,
+      }),
+      new OrknuxParameter({
+        name: 'githubClassic',
+        description:
+          'A second GitHub connection, holding a classic personal access token with repo scope, asked ' +
+          'when the one above is refused (403 or 404) reading a commit\'s status or check runs. Only ' +
+          'buildStatus reaches for it.',
+        type: 'connection',
+        connectionType: 'github',
+        required: false,
+      }),
+      new OrknuxParameter({
         name: 'webhookSecret',
         description: 'The secret set on the repository\'s webhook, which every delivery is signed with.',
         type: 'string',
@@ -178,31 +232,6 @@ export default class Github extends OrknuxPlugin {
         // into the plugins page: the only way to answer it is to point at one of
         // the workspace's variables, which is where this installation encrypts
         // what it keeps.
-        secret: true,
-      }),
-      new OrknuxParameter({
-        name: 'token',
-        description:
-          'A GitHub token — fine-grained PAT or App user token — for the API surface. ' +
-          'The agent-task functions only answer a user token.',
-        type: 'string',
-        // Optional the other way round: a workspace that only verifies webhook
-        // deliveries never calls the API. Every API function checks for it and
-        // says so when it is missing.
-        required: false,
-        secret: true,
-      }),
-      new OrknuxParameter({
-        name: 'classicToken',
-        description:
-          'A classic personal access token with repo scope, asked when the token above is refused ' +
-          '(403 or 404) reading a commit\'s status or check runs. Only buildStatus reaches for it.',
-        type: 'string',
-        // Optional twice over: only `buildStatus` falls back to it, and only
-        // on a refusal the fine-grained token drew. A workspace whose token reads
-        // builds fine never sets it, and one that does keeps it a secret the
-        // same way as the other two.
-        required: false,
         secret: true,
       }),
       new OrknuxParameter({
@@ -221,14 +250,65 @@ export default class Github extends OrknuxPlugin {
         type: 'string',
         required: false,
       }),
+      /*
+       * The three below are what the connection replaced, and are read only
+       * where `github` is left unset, so a workspace configured before 1.13.0
+       * keeps working after the update. Deprecated, and last so they sit at
+       * the bottom of the settings page.
+       */
+      new OrknuxParameter({
+        name: 'token',
+        description: 'Deprecated - use the github connection. Read only while that is unset.',
+        type: 'string',
+        required: false,
+        secret: true,
+      }),
+      new OrknuxParameter({
+        name: 'classicToken',
+        description: 'Deprecated - use the githubClassic connection. Read only while that is unset.',
+        type: 'string',
+        required: false,
+        secret: true,
+      }),
       new OrknuxParameter({
         name: 'apiUrl',
-        description:
-          'The API root, for a GitHub Enterprise Server (https://ghes.example.com/api/v3). ' +
-          'Left empty, it is api.github.com.',
+        description: "Deprecated - a GitHub connection's address is the API root. Read only while github is unset.",
         type: 'string',
         required: false,
       }),
+    ];
+  }
+
+  /*
+   * The kind of host this plugin talks to, so a workspace can hold github.com
+   * and an Enterprise Server by name rather than one token on the plugin's page.
+   */
+  connectionTypes() {
+    return [
+      {
+        name: 'github',
+        label: 'GitHub',
+        description:
+          'GitHub or a GitHub Enterprise Server: the API root as the address and a Bearer token - ' +
+          'a fine-grained personal access token or a GitHub App user token.',
+        urlPlaceholder: 'https://api.github.com',
+        defaultUrl: 'https://api.github.com',
+        guide: GUIDE,
+        check: (connection) => {
+          const answered = call({ github: connection }, { path: '/user' });
+          if (answered.status === 401) {
+            return { ok: false, message: 'GitHub refused the token: it is wrong, expired or revoked' };
+          }
+          if (answered.status >= 400) {
+            return { ok: false, message: statusError(answered, '/user').message };
+          }
+          const login = at(answered.json, 'login');
+          if (typeof login !== 'string') {
+            return { ok: false, message: `${connection.url} answered, but not as GitHub's API: no login on /user` };
+          }
+          return { ok: true, message: `Signed in as ${login}` };
+        },
+      },
     ];
   }
 
@@ -1666,8 +1746,8 @@ minutes for everybody on the PR.`,
            *
            * Both through `readOrClassic`: these are the two endpoints a
            * fine-grained token is refused on — 403 or 404 — where a classic
-           * one still reads, so each is asked again under `classicToken`
-           * when there is one. Each on its own, because a token can be
+           * one still reads, so each is asked again under the classic
+           * credential when there is one. Each on its own, because a token can be
            * refused one and not the other.
            */
           const combined = readOrClassic(this.settings, { path: `${base}/commits/${marked}/status` }).json;

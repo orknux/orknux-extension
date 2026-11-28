@@ -1,6 +1,6 @@
 # GitHub
 
-GitHub is not a connection type and needs no trigger of its own: what an
+GitHub needs no trigger of its own: what an
 installation already has is a webhook trigger, and this plugin is the other
 half — verify the delivery is really GitHub's, then ask back. Search issues
 and code, read a file at a ref, check what a build came to, and leave a
@@ -8,8 +8,8 @@ comment where the conversation is.
 
 The functions serve workflows; the tools front them for agents, so a model
 can work a repository the way a person does — look first, then speak. Calls
-go through the server under `NETWORK_REQUEST`, against the token a workspace
-variable holds.
+go through the server under `NETWORK_REQUEST`, against a GitHub connection -
+a connection of the kind this plugin declares, holding the API root and a token.
 
 ## Twenty functions, eighteen of them tools
 
@@ -125,14 +125,34 @@ searches the org's work rather than all of GitHub.
 | Name | |
 |---|---|
 | `webhookSecret` | The secret GitHub signs deliveries with. **Secret**, so a typed-in value is refused — a workspace variable is the only answer it takes. Only `verify` uses it. |
-| `token` | A fine-grained personal access token, or a GitHub App user token. **Secret**. Every function except the webhook pair needs it. |
-| `classicToken` | A classic personal access token with `repo` scope. **Secret**. Only `buildStatus` reaches for it, and only when `token` was refused — see below. |
+| `github` | A **GitHub connection** — see below. Every function except the webhook pair needs it. |
+| `githubClassic` | A second GitHub connection, holding a classic personal access token with `repo` scope. Only `buildStatus` reaches for it, and only when `github` was refused — see below. |
 | `defaultModel` | The model an agent task uses when the call names none, as `listAgentModels` spells it. Optional; empty lets GitHub choose. |
 | `organization` | The owner to fall back to, as above. Optional. |
-| `apiUrl` | Points the whole surface at a GitHub Enterprise Server. Empty means `api.github.com`. |
+| `token`, `classicToken`, `apiUrl` | **Deprecated** — what the connections replaced. Read only while `github` is unset, so an installation set up before 1.13.0 keeps working; they will go in a later release. |
 
-All five are optional at load: a workspace that only wants the webhook half
+All of them are optional at load: a workspace that only wants the webhook half
 sets `webhookSecret` and nothing else.
+
+### The GitHub connection
+
+The plugin declares a connection kind of its own, **GitHub**, so a workspace
+keeps its GitHub hosts where it keeps every other host — encrypted, checked,
+one row each — and can hold github.com and an Enterprise Server side by side.
+
+1. Add a connection of the kind **GitHub**. Its address is the API root:
+   `https://api.github.com`, the default, or `https://ghes.example.com/api/v3`
+   for a GitHub Enterprise Server.
+2. Authenticate with a **Bearer token**: a fine-grained personal access token,
+   or a GitHub App user token — see *Token access* below for what it needs.
+3. Point the plugin's `github` parameter at it. The connection's check signs in
+   and says whose token it is.
+
+**Moving from the old parameters:** make the connection with the API root that
+was in `apiUrl` (or the default) and the token that was in `token`, point
+`github` at it, and clear `token` and `apiUrl`. If `classicToken` was set, make
+a second GitHub connection with that token and point `githubClassic` at it.
+While `github` is set the old three are not read at all.
 
 ### When `buildStatus` wants a classic token
 
@@ -144,8 +164,8 @@ private repository exists to a token it will not show it to. Everything else
 may keep working, and the one call that does not is the one a review most
 needs.
 
-So `buildStatus` asks under `token` first and, on a `403` or a `404`, asks
-again under `classicToken`. Each of its two reads — the combined status and
+So `buildStatus` asks under the `github` connection first and, on a `403` or
+a `404`, asks again under the `githubClassic` one. Each of its two reads — the combined status and
 the check runs — falls back on its own, because a token can be refused one and
 not the other. Any other answer, and a refusal with no classic token
 configured, is the error it always was. Nothing else in the plugin ever sends
@@ -177,7 +197,7 @@ ASCII. A pull request title with an accent in it is not an edge case.
 
 `NETWORK_REQUEST`, the widest capability there is, asked for because this
 plugin is about exactly one outside service: every request goes to the API
-root above, which is GitHub's or the GHES the workspace named. The plugin has
+root the GitHub connection holds, which is GitHub's or the GHES the workspace named. The plugin has
 no network of its own — the server makes each call on its behalf.
 
 ### Token access
@@ -186,7 +206,7 @@ no network of its own — the server makes each call on its behalf.
 |---|---|
 | Everything that reads | Read on the repositories it should see |
 | `comment`, `reviewComment`, `replyToComment`, `messageAgentTask`, `approve`, `editPull`, `markReadyForReview`, `convertToDraft` | Write on pull requests |
-| `buildStatus` | Read on commit statuses and checks — or, failing that, a `classicToken` with `repo` scope |
+| `buildStatus` | Read on commit statuses and checks — or, failing that, a `githubClassic` connection with a classic `repo`-scope token |
 | The agent-task functions | A **user** token with Copilot access |
 
 ## Three caveats worth knowing before you debug them

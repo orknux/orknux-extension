@@ -29,12 +29,90 @@ export function at(holder, name) {
   return held === undefined ? null : held;
 }
 
-/** The API root, without its trailing slash: api.github.com unless `apiUrl` says a GHES. */
+/**
+ * The GitHub connection a parameter names, or null where it is left unset.
+ *
+ * Only a connection of this plugin's own kind crosses with `url` and
+ * `headers`; anything else arrives as a bare handle. So a handle without a url
+ * is a connection this plugin cannot use - a plain HTTP one, or a server old
+ * enough to hand every connection over as a name only - and saying which is
+ * kinder than a request to `undefined/repos/...`.
+ */
+function connectionOf(settings, name) {
+  const connection = settings[name];
+  if (connection === undefined || connection === null || connection === '') {
+    return null;
+  }
+  if (typeof connection !== 'object' || typeof connection.url !== 'string' || connection.url.length === 0) {
+    throw new Error(
+      `the ${name} parameter names a connection that is not a GitHub connection of this plugin's ` +
+        'kind, so its address never reached the plugin - point it at a GitHub connection, on a server ' +
+        'that hands one over',
+    );
+  }
+  return connection;
+}
+
+/**
+ * The headers a connection says to send, names lower-cased so that its
+ * `Authorization` and anything spelled here cannot both go out. GitHub reads
+ * only that one header for a credential, so a connection without it is one
+ * that would quietly ask as nobody - and see only what is public.
+ */
+function connectionHeaders(connection, name) {
+  const headers = {};
+  for (const [key, value] of Object.entries(connection.headers ?? {})) {
+    headers[key.toLowerCase()] = value;
+  }
+  if (typeof headers.authorization !== 'string' || headers.authorization.length === 0) {
+    throw new Error(
+      `the GitHub connection the ${name} parameter names sends no credential - give it a Bearer token`,
+    );
+  }
+  return headers;
+}
+
+/** The API root, without its trailing slash: the connection's, else `apiUrl`, else api.github.com. */
 function apiRoot(settings) {
-  const configured = settings.apiUrl;
+  const connection = connectionOf(settings, 'github');
+  const configured = connection !== null ? connection.url : settings.apiUrl;
   const chosen =
     typeof configured === 'string' && configured.length > 0 ? configured : 'https://api.github.com';
   return chosen.endsWith('/') ? chosen.slice(0, -1) : chosen;
+}
+
+/**
+ * What a call authenticates with: the `github` connection's headers, or - for
+ * an installation set up before there was one - the deprecated `token`
+ * parameter, spelled as a Bearer token. The connection wins where both are set.
+ */
+function credential(settings) {
+  const connection = connectionOf(settings, 'github');
+  if (connection !== null) {
+    return connectionHeaders(connection, 'github');
+  }
+  const token = settings.token;
+  if (typeof token !== 'string' || token.length === 0) {
+    throw new Error(
+      "the plugin's github parameter is not set - point it at a GitHub connection - and every " +
+        'GitHub API call needs it',
+    );
+  }
+  return { authorization: 'Bearer ' + token };
+}
+
+/**
+ * The credential `readOrClassic` asks again with: the `githubClassic`
+ * connection's, else the deprecated `classicToken` parameter. Null where
+ * neither is set, which means there is nothing to fall back to.
+ */
+function classicCredential(settings) {
+  const connection = connectionOf(settings, 'githubClassic');
+  if (connection !== null) {
+    return connectionHeaders(connection, 'githubClassic');
+  }
+  const classic = settings.classicToken;
+  return typeof classic === 'string' && classic.length > 0 ? { authorization: 'Bearer ' + classic } : null;
 }
 
 /**
@@ -44,21 +122,18 @@ function apiRoot(settings) {
  * one caller that wants to see a 404 for itself — `listRepos`, deciding whether
  * an owner is an organization or a user — calls this directly.
  *
- * Authenticated with the plugin's `token` unless `asked.token` names another
- * one, which is how `readOrClassic` below asks again with the classic token.
+ * Authenticated as `credential` says unless `asked.auth` carries other
+ * headers, which is how `readOrClassic` below asks again with the classic token.
  */
 export function call(settings, asked) {
-  const token = asked.token === undefined ? settings.token : asked.token;
-  if (typeof token !== 'string' || token.length === 0) {
-    throw new Error("the plugin's token parameter is not set, and every GitHub API call needs it");
-  }
+  const auth = asked.auth === undefined ? credential(settings) : asked.auth;
 
   const answered = orknux.http.request({
     url: asked.url === undefined ? apiRoot(settings) + asked.path : asked.url,
     method: asked.method === undefined ? 'GET' : asked.method,
     headers: {
+      ...auth,
       accept: asked.accept === undefined ? 'application/vnd.github+json' : asked.accept,
-      authorization: 'Bearer ' + token,
       'x-github-api-version': '2022-11-28',
       ...(asked.headers === undefined ? {} : asked.headers),
     },
@@ -134,7 +209,8 @@ export function read(settings, asked) {
  * may not see the repository at all — an organization that has not approved
  * fine-grained tokens is the usual case — draws a 404, because GitHub does not
  * admit a private repository exists to a token it will not show it to. Both
- * are asked again under `classicToken`, where one is configured; every other
+ * are asked again under the classic credential - the `githubClassic`
+ * connection, or the deprecated `classicToken` - where one is configured; every other
  * answer, and either with nothing to fall back to, is what `read` would have
  * made of it.
  *
@@ -144,10 +220,10 @@ export function read(settings, asked) {
  */
 export function readOrClassic(settings, asked) {
   const answered = call(settings, asked);
-  const classic = settings.classicToken;
   const refused = answered.status === 403 || answered.status === 404;
-  if (refused && typeof classic === 'string' && classic.length > 0) {
-    return read(settings, { ...asked, token: classic });
+  const classic = refused ? classicCredential(settings) : null;
+  if (classic !== null) {
+    return read(settings, { ...asked, auth: classic });
   }
   if (answered.status >= 400) {
     throw statusError(answered, asked.path);
