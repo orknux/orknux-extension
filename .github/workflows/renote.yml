@@ -1,0 +1,94 @@
+name: Resend plugin notes
+
+# Sends released plugin versions to the marketplace again, each with its notes
+# made afresh from the commit that set its version - without the trailers, as
+# plugins.yml now makes them.
+#
+# A release only sends the notes of each plugin's current version, so a version
+# published before plugins.yml learnt to leave the trailers out keeps them until
+# it is sent again. This is that, for the versions named, by hand from the
+# Actions tab. The zip is the one already released, fetched from the newest
+# GitHub release that holds it, so what is installed does not change - only the
+# words beside it.
+on:
+  workflow_dispatch:
+    inputs:
+      versions:
+        description: 'Space separated key@version, e.g. "github@1.13.0 slack@1.38.0"'
+        required: true
+
+jobs:
+  renote:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The notes are found with `git log -S` over each plugin.json.
+          fetch-depth: 0
+
+      - name: Resend
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          ORKNUX_PUBLISH_TOKEN: ${{ secrets.ORKNUX_PUBLISH_TOKEN }}
+          VERSIONS: ${{ inputs.versions }}
+        run: |
+          set -u
+          refused=""
+          for wanted in $VERSIONS; do
+            key="${wanted%@*}"
+            version="${wanted#*@}"
+            zip="$key-$version.zip"
+
+            # The newest release carrying that zip: every release attaches every plugin.
+            tag="$(gh release list --limit 200 --json tagName --jq '.[].tagName' | while read -r one; do
+              if gh release view "$one" --json assets --jq '.assets[].name' | grep -qx "$zip"; then echo "$one"; break; fi
+            done)"
+            if [ -z "$tag" ]; then
+              echo "::error::no release holds $zip"
+              refused="$refused $wanted"
+              continue
+            fi
+            rm -f "$zip" notes.md
+            gh release download "$tag" --pattern "$zip"
+
+            # The same notes plugins.yml makes: the commit that set the version, less its trailers.
+            sha="$(git log -1 --format=%H -S"\"version\": \"$version\"" -- "plugins/$key/plugin.json" || true)"
+            if [ -z "$sha" ]; then
+              echo "::error::no commit set $key $version"
+              refused="$refused $wanted"
+              continue
+            fi
+            git log -1 --format='%B' "$sha" | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' > message.txt
+            git interpret-trailers --only-trailers --only-input < message.txt > trailers.txt
+            if [ -s trailers.txt ]; then
+              lines=$(wc -l < trailers.txt)
+              head -n "-$lines" message.txt | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' > notes.md
+            else
+              cp message.txt notes.md
+            fi
+            if [ "$(wc -c < notes.md)" -gt 4000 ]; then
+              awk 'BEGIN { RS = ""; ORS = "\n\n" }
+                   { if (length(kept) + length($0) + 2 > 3880) exit; kept = kept $0; print }' notes.md > trimmed.md
+              printf '*(Shortened. The whole commit is in the repository.)*\n' >> trimmed.md
+              mv trimmed.md notes.md
+            fi
+
+            status="$(curl -sS --retry 3 --retry-delay 5 --retry-all-errors --retry-connrefused \
+              -o answer.json -w '%{http_code}' -X POST https://orknux.ai/api/plugins \
+              -H "Authorization: Bearer $ORKNUX_PUBLISH_TOKEN" \
+              -F "file=@$zip" -F 'notes=<notes.md')"
+            case "$status" in
+              200|201) echo "$wanted — notes resent (from $tag)" ;;
+              *)
+                echo "::error::$wanted — the marketplace answered $status"
+                cat answer.json || true
+                refused="$refused $wanted"
+                ;;
+            esac
+          done
+          if [ -n "$refused" ]; then
+            echo "::error::not resent:$refused"
+            exit 1
+          fi
