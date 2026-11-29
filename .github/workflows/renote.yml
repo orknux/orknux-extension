@@ -9,7 +9,8 @@ name: Resend plugin notes
 # it is sent again. This is that, for the versions named, by hand from the
 # Actions tab. The zip is the one already released, fetched from the newest
 # GitHub release that holds it, so what is installed does not change - only the
-# words beside it.
+# words beside it. Each plugin's current version is sent last, so it stays the
+# one listed.
 on:
   workflow_dispatch:
     inputs:
@@ -36,7 +37,16 @@ jobs:
         run: |
           set -u
           refused=""
+          # The marketplace lists whichever version it was sent last, so each
+          # plugin touched gets its current version sent again at the end, or an
+          # old version resent here would become the one people are offered.
+          current=""
           for wanted in $VERSIONS; do
+            key="${wanted%@*}"
+            now="$key@$(jq -r .version "plugins/$key/plugin.json")"
+            case " $current " in *" $now "*) ;; *) current="$current $now" ;; esac
+          done
+          for wanted in $VERSIONS $current; do
             key="${wanted%@*}"
             version="${wanted#*@}"
             zip="$key-$version.zip"
