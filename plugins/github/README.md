@@ -106,9 +106,9 @@ were asked and have not answered, which is who a nudge goes to.
 Every repository function takes the same pair, and accepts all of these:
 
 ```
-openPull('acme', 'web', 42)     // owner and repo
-openPull('', 'acme/web', 42)    // the whole thing in one, which is how people say it
-openPull('', 'web', 42)         // owner from the `organization` parameter
+openPull(github, 'acme', 'web', 42)     // owner and repo
+openPull(github, '', 'acme/web', 42)    // the whole thing in one, which is how people say it
+openPull(github, '', 'web', 42)         // owner from the `organization` parameter
 ```
 
 That is deliberate. A model asked about "the web repo" writes `acme/web`
@@ -125,34 +125,32 @@ searches the org's work rather than all of GitHub.
 | Name | |
 |---|---|
 | `webhookSecret` | The secret GitHub signs deliveries with. **Secret**, so a typed-in value is refused — a workspace variable is the only answer it takes. Only `verify` uses it. |
-| `github` | A **GitHub connection** — see below. Every function except the webhook pair needs it. |
-| `githubClassic` | A second GitHub connection, holding a classic personal access token with `repo` scope. Only `buildStatus` reaches for it, and only when `github` was refused — see below. |
 | `defaultModel` | The model an agent task uses when the call names none, as `listAgentModels` spells it. Optional; empty lets GitHub choose. |
 | `organization` | The owner to fall back to, as above. Optional. |
-| `token`, `classicToken`, `apiUrl` | **Deprecated** — what the connections replaced. Read only while `github` is unset, so an installation set up before 1.13.0 keeps working; they will go in a later release. |
 
-All of them are optional at load: a workspace that only wants the webhook half
-sets `webhookSecret` and nothing else.
+All of them are optional: a workspace that only wants the webhook half sets
+`webhookSecret` and nothing else. **No connection is set here.**
 
 ### The GitHub connection
 
-The plugin declares a connection kind of its own, **GitHub**, so a workspace
-keeps its GitHub hosts where it keeps every other host — encrypted, checked,
-one row each — and can hold github.com and an Enterprise Server side by side.
+Every function except the webhook pair takes a **GitHub connection** as its
+first argument, `github`, the way the Prometheus and Kafka plugins take
+theirs. An agent names one of the connections it was granted; a workflow node
+names the one it wants. So one workspace can reach github.com and an
+Enterprise Server side by side, and a call says which.
 
 1. Add a connection of the kind **GitHub**. Its address is the API root:
    `https://api.github.com`, the default, or `https://ghes.example.com/api/v3`
    for a GitHub Enterprise Server.
 2. Authenticate with a **Bearer token**: a fine-grained personal access token,
    or a GitHub App user token — see *Token access* below for what it needs.
-3. Point the plugin's `github` parameter at it. The connection's check signs in
-   and says whose token it is.
+   The connection's check signs in and says whose token it is.
+3. Grant it to the agents that should use it, under their **Connections**.
 
-**Moving from the old parameters:** make the connection with the API root that
-was in `apiUrl` (or the default) and the token that was in `token`, point
-`github` at it, and clear `token` and `apiUrl`. If `classicToken` was set, make
-a second GitHub connection with that token and point `githubClassic` at it.
-While `github` is set the old three are not read at all.
+**From 1.x:** 2.0.0 drops the `github` and `githubClassic` parameters, and the
+`token`, `classicToken` and `apiUrl` ones before them. Grant the GitHub
+connection to the agents instead; a token kept in `token` becomes a GitHub
+connection first.
 
 ### When `buildStatus` wants a classic token
 
@@ -164,8 +162,9 @@ private repository exists to a token it will not show it to. Everything else
 may keep working, and the one call that does not is the one a review most
 needs.
 
-So `buildStatus` asks under the `github` connection first and, on a `403` or
-a `404`, asks again under the `githubClassic` one. Each of its two reads — the combined status and
+So `buildStatus` takes an optional last argument, `githubClassic`: a second
+GitHub connection holding a classic token with `repo` scope. It asks under
+`github` first and, on a `403` or a `404`, asks again under `githubClassic`. Each of its two reads — the combined status and
 the check runs — falls back on its own, because a token can be refused one and
 not the other. Any other answer, and a refusal with no classic token
 configured, is the error it always was. Nothing else in the plugin ever sends

@@ -41,14 +41,15 @@
  * commits, builds, files, comments, and the Copilot agent tasks — and a plugin
  * has no network, deliberately and permanently. So each call is made by the
  * *server* on the plugin's behalf, under the NETWORK_REQUEST capability a
- * person accepted, against the GitHub connection the `github` parameter names:
+ * person accepted, against the GitHub connection the call names as its first
+ * argument, `github` - for an agent, one of the connections it was granted:
  * a connection of the kind this plugin declares, holding the API root as its
  * address and a Bearer token as its credential - a fine-grained personal
  * access token (or a GitHub App user token) with read access to the
  * repositories it should see, and write access to pull requests where the
  * commenting and the agent tasks are wanted.
  *
- * `githubClassic` names a second connection, for one corner of the API. The commit
+ * `buildStatus` takes an optional second one, `githubClassic`, for one corner of the API. The commit
  * status endpoints refuse a fine-grained token in setups a classic token
  * still reads: a token minted without the commit statuses or checks
  * permission draws a 403, and one an organization has not approved draws a
@@ -68,13 +69,13 @@
  * ## Why a connection and not three settings
  *
  * The API root and both tokens used to be the plugin's own parameters - `apiUrl`,
- * `token`, `classicToken` - so a workspace reached exactly one GitHub and its
- * credentials sat on the plugin's page. A connection is where a workspace
- * already keeps hosts: encrypted, checked, one row per host, so github.com and
- * an Enterprise Server can sit side by side. The three parameters are still
- * read where no connection is set, so an installation configured before 1.13.0
- * keeps working after the update; they are deprecated and will go in a later
- * release, the way the Slack plugin's own tokens did.
+ * `token`, `classicToken` - and 1.13.0 made them a `github` connection, still
+ * chosen once on the plugin's page. 2.0.0 takes that away too: the connection is
+ * an argument of each call, as the Prometheus and Kafka plugins take theirs, so
+ * an agent uses the GitHub connection it was granted and nothing has to be set
+ * on the Plugins page at all. A connection is where a workspace already keeps
+ * hosts - encrypted, checked, one row per host - so github.com and an
+ * Enterprise Server sit side by side and a call says which.
  *
  * The agent-task functions drive GitHub's Copilot cloud agent. That API is in
  * public preview and only answers a *user* token — a GitHub App installation
@@ -169,6 +170,33 @@ function hexToBase64(hex) {
 }
 
 /** The connection form's setup page, as markdown. */
+/**
+ * Which GitHub a call asks: a connection the caller names, as the Prometheus and
+ * Kafka plugins take theirs. Not a setting on the plugin's page - an agent uses
+ * the GitHub connection it was granted, and a workflow names the one it wants,
+ * so one workspace can reach github.com and an Enterprise Server side by side.
+ */
+const GITHUB = {
+  name: 'github',
+  type: 'connection',
+  description: 'Which GitHub to ask: a GitHub connection, which carries the API root and a Bearer token.',
+};
+
+/** buildStatus's fallback: a GitHub connection holding a classic token, asked where the first was refused. */
+const CLASSIC = {
+  name: 'githubClassic',
+  type: 'connection',
+  required: false,
+  description:
+    'Optional: a second GitHub connection, holding a classic token with repo scope, asked again where ' +
+    'the first is refused (403 or 404) reading statuses or check runs.',
+};
+
+/** The plugin's own settings, with the connections this call was handed. */
+function through(settings, github, githubClassic) {
+  return { ...settings, github, githubClassic: githubClassic ?? null };
+}
+
 const GUIDE = `Reaching GitHub's API takes a token, and this connection keeps it encrypted.
 
 1. **URL**: \`https://api.github.com\`, or for a GitHub Enterprise Server its API root,
@@ -181,8 +209,11 @@ const GUIDE = `Reaching GitHub's API takes a token, and this connection keeps it
    token.
 
 Where an organization has not approved fine-grained tokens, or one cannot read commit
-statuses, add a second connection holding a classic token with \`repo\` scope and point the
-plugin's \`githubClassic\` parameter at it. Only \`buildStatus\` falls back to it.
+statuses, add a second connection holding a classic token with \`repo\` scope; \`buildStatus\`
+takes it as \`githubClassic\` and falls back to it. Nothing else does.
+
+An agent uses the GitHub connections it was granted: grant this one in the agent's
+Connections. Nothing is set on the Plugins page.
 
 The check signs in and says whose token this is.`;
 
@@ -198,28 +229,6 @@ export default class Github extends OrknuxPlugin {
 
   parameters() {
     return [
-      new OrknuxParameter({
-        name: 'github',
-        description:
-          'Which GitHub to ask: a GitHub connection, holding the API root and a Bearer token - ' +
-          'a fine-grained PAT or App user token. The agent-task functions only answer a user token.',
-        type: 'connection',
-        connectionType: 'github',
-        // Optional: a workspace that only verifies webhook deliveries never calls
-        // the API, and one set up before 1.13.0 still has the old token below.
-        // Every API function says so when neither is set.
-        required: false,
-      }),
-      new OrknuxParameter({
-        name: 'githubClassic',
-        description:
-          'A second GitHub connection, holding a classic personal access token with repo scope, asked ' +
-          'when the one above is refused (403 or 404) reading a commit\'s status or check runs. Only ' +
-          'buildStatus reaches for it.',
-        type: 'connection',
-        connectionType: 'github',
-        required: false,
-      }),
       new OrknuxParameter({
         name: 'webhookSecret',
         description: 'The secret set on the repository\'s webhook, which every delivery is signed with.',
@@ -247,32 +256,6 @@ export default class Github extends OrknuxPlugin {
         description:
           'The owner every function falls back to when a call does not name one, ' +
           'and the org unqualified searches are scoped to.',
-        type: 'string',
-        required: false,
-      }),
-      /*
-       * The three below are what the connection replaced, and are read only
-       * where `github` is left unset, so a workspace configured before 1.13.0
-       * keeps working after the update. Deprecated, and last so they sit at
-       * the bottom of the settings page.
-       */
-      new OrknuxParameter({
-        name: 'token',
-        description: 'Deprecated - use the github connection. Read only while that is unset.',
-        type: 'string',
-        required: false,
-        secret: true,
-      }),
-      new OrknuxParameter({
-        name: 'classicToken',
-        description: 'Deprecated - use the githubClassic connection. Read only while that is unset.',
-        type: 'string',
-        required: false,
-        secret: true,
-      }),
-      new OrknuxParameter({
-        name: 'apiUrl',
-        description: "Deprecated - a GitHub connection's address is the API root. Read only while github is unset.",
         type: 'string',
         required: false,
       }),
@@ -1347,13 +1330,15 @@ minutes for everybody on the PR.`,
           'matches - number, title, state, repository, author, updated and a url each. limit caps the ' +
           'matches.',
         params: [
+          GITHUB,
           { name: 'query', type: 'string' },
           { name: 'limit', type: 'number', required: false, default: 20 },
         ],
         returnType: 'PullSearch',
-        run: (query, limit) => {
-          const asked = `${scoped(this.settings, query)} is:pr`;
-          const found = read(this.settings, {
+        run: (github, query, limit) => {
+          const settings = through(this.settings, github);
+          const asked = `${scoped(settings, query)} is:pr`;
+          const found = read(settings, {
             path: `/search/issues?q=${encodeURIComponent(asked)}&per_page=${pageSize(limit)}`,
           }).json;
           return {
@@ -1380,30 +1365,32 @@ minutes for everybody on the PR.`,
           'itself can see. Answers name, fullName, description, defaultBranch, private, pushed and a url ' +
           'each. limit caps the list.',
         params: [
+          GITHUB,
           { name: 'owner', type: 'string' },
           { name: 'limit', type: 'number', required: false, default: 30 },
         ],
         returnType: 'RepoList',
-        run: (owner, limit) => {
+        run: (github, owner, limit) => {
+          const settings = through(this.settings, github);
           const query = `per_page=${pageSize(limit)}&sort=pushed`;
-          const fallback = this.settings.organization;
+          const fallback = settings.organization;
           const unnamed =
             (typeof owner !== 'string' || owner.length === 0) &&
             (typeof fallback !== 'string' || fallback.length === 0);
 
           let answered;
           if (unnamed) {
-            answered = read(this.settings, { path: `/user/repos?${query}` });
+            answered = read(settings, { path: `/user/repos?${query}` });
           } else {
             /*
              * An owner is an organization or a user, and the caller should not
              * have to know which: ask as an org first, and read the one 404
              * that means "not an org" as an instruction to ask again.
              */
-            const who = encodeURIComponent(ownerOr(this.settings, owner));
-            answered = call(this.settings, { path: `/orgs/${who}/repos?${query}` });
+            const who = encodeURIComponent(ownerOr(settings, owner));
+            answered = call(settings, { path: `/orgs/${who}/repos?${query}` });
             if (answered.status === 404) {
-              answered = read(this.settings, { path: `/users/${who}/repos?${query}` });
+              answered = read(settings, { path: `/users/${who}/repos?${query}` });
             } else if (answered.status >= 400) {
               throw statusError(answered, `/orgs/${who}/repos`);
             }
@@ -1432,18 +1419,20 @@ minutes for everybody on the PR.`,
           'or commit sha - or an empty ref for the default branch. Answers the ref read, the paths, and ' +
           'truncated=true where the tree was too large for GitHub to give whole.',
         params: [
+          GITHUB,
           { name: 'owner', type: 'string' },
           { name: 'repo', type: 'string' },
           { name: 'ref', type: 'string', required: false, default: '' },
         ],
         returnType: 'FileList',
-        run: (owner, repo, ref) => {
-          const base = repoPath(this.settings, owner, repo);
+        run: (github, owner, repo, ref) => {
+          const settings = through(this.settings, github);
+          const base = repoPath(settings, owner, repo);
           let marked = ref;
           if (typeof marked !== 'string' || marked.length === 0) {
-            marked = at(read(this.settings, { path: base }).json, 'default_branch');
+            marked = at(read(settings, { path: base }).json, 'default_branch');
           }
-          const tree = read(this.settings, {
+          const tree = read(settings, {
             path: `${base}/git/trees/${encodeURIComponent(marked)}?recursive=1`,
           }).json;
           const files = (at(tree, 'tree') ?? [])
@@ -1461,15 +1450,17 @@ minutes for everybody on the PR.`,
           'GitHub shows as the diff. Pass owner and repo (or the repo as owner/name, or an empty owner ' +
           'for the configured organization) and the PR number.',
         params: [
+          GITHUB,
           { name: 'owner', type: 'string' },
           { name: 'repo', type: 'string' },
           { name: 'number', type: 'number' },
         ],
         returnType: 'PullRequest',
-        run: (owner, repo, number) => {
-          const base = repoPath(this.settings, owner, repo);
-          const pull = read(this.settings, { path: `${base}/pulls/${number}` }).json;
-          const files = read(this.settings, { path: `${base}/pulls/${number}/files?per_page=100` }).json;
+        run: (github, owner, repo, number) => {
+          const settings = through(this.settings, github);
+          const base = repoPath(settings, owner, repo);
+          const pull = read(settings, { path: `${base}/pulls/${number}` }).json;
+          const files = read(settings, { path: `${base}/pulls/${number}/files?per_page=100` }).json;
           return {
             number: at(pull, 'number'),
             title: at(pull, 'title'),
@@ -1498,13 +1489,15 @@ minutes for everybody on the PR.`,
           'to the configured organization. Answers the total and the matches - repository, path, url and ' +
           'the matching fragments each. limit caps the matches.',
         params: [
+          GITHUB,
           { name: 'query', type: 'string' },
           { name: 'limit', type: 'number', required: false, default: 20 },
         ],
         returnType: 'CodeSearch',
-        run: (query, limit) => {
-          const found = read(this.settings, {
-            path: `/search/code?q=${encodeURIComponent(scoped(this.settings, query))}&per_page=${pageSize(limit)}`,
+        run: (github, query, limit) => {
+          const settings = through(this.settings, github);
+          const found = read(settings, {
+            path: `/search/code?q=${encodeURIComponent(scoped(settings, query))}&per_page=${pageSize(limit)}`,
             // The variant that carries the matching fragments, which are the
             // half of a code search worth reading.
             accept: 'application/vnd.github.text-match+json',
@@ -1529,13 +1522,15 @@ minutes for everybody on the PR.`,
           'configured organization. Answers the total and the matches - repository, sha, message, ' +
           'author, date and a url each. limit caps the matches.',
         params: [
+          GITHUB,
           { name: 'query', type: 'string' },
           { name: 'limit', type: 'number', required: false, default: 20 },
         ],
         returnType: 'CommitSearch',
-        run: (query, limit) => {
-          const found = read(this.settings, {
-            path: `/search/commits?q=${encodeURIComponent(scoped(this.settings, query))}&per_page=${pageSize(limit)}`,
+        run: (github, query, limit) => {
+          const settings = through(this.settings, github);
+          const found = read(settings, {
+            path: `/search/commits?q=${encodeURIComponent(scoped(settings, query))}&per_page=${pageSize(limit)}`,
           }).json;
           return {
             total: at(found, 'total_count'),
@@ -1559,14 +1554,16 @@ minutes for everybody on the PR.`,
           'as owner/name, or an empty owner for the configured organization) and the sha, or a ref that ' +
           'names one.',
         params: [
+          GITHUB,
           { name: 'owner', type: 'string' },
           { name: 'repo', type: 'string' },
           { name: 'sha', type: 'string' },
         ],
         returnType: 'Commit',
-        run: (owner, repo, sha) => {
-          const base = repoPath(this.settings, owner, repo);
-          const commit = read(this.settings, {
+        run: (github, owner, repo, sha) => {
+          const settings = through(this.settings, github);
+          const base = repoPath(settings, owner, repo);
+          const commit = read(settings, {
             path: `${base}/commits/${encodeURIComponent(sha)}`,
           }).json;
           return {
@@ -1595,6 +1592,7 @@ minutes for everybody on the PR.`,
           'The answer says how many pages there are: the newest commits are on the last one. A ' +
           'deploy is compared as base = what was running, head = what replaced it.',
         params: [
+          GITHUB,
           { name: 'owner', type: 'string' },
           { name: 'repo', type: 'string' },
           { name: 'base', type: 'string' },
@@ -1603,14 +1601,15 @@ minutes for everybody on the PR.`,
           { name: 'page', type: 'number', required: false, default: 1 },
         ],
         returnType: 'Comparison',
-        run: (owner, repo, base, head, limit, page) => {
+        run: (github, owner, repo, base, head, limit, page) => {
+          const settings = through(this.settings, github);
           const from = String(base ?? '').trim();
           const to = String(head ?? '').trim();
           if (from === '' || to === '') throw new Error('compare needs both base and head - a sha, a branch or a tag each');
           const size = pageSize(Math.trunc(Number(limit) || 100));
           const which = Math.max(1, Math.trunc(Number(page) || 1));
-          const path = repoPath(this.settings, owner, repo);
-          const compared = read(this.settings, {
+          const path = repoPath(settings, owner, repo);
+          const compared = read(settings, {
             path: `${path}/compare/${encodeURIComponent(from)}...${encodeURIComponent(to)}?per_page=${size}&page=${which}`,
           }).json;
           const listed = at(compared, 'commits') ?? [];
@@ -1651,18 +1650,20 @@ minutes for everybody on the PR.`,
           'approval or change request counts; a comment-only review never changes where they ' +
           'stand. The counts here already resolve that.',
         params: [
+          GITHUB,
           { name: 'owner', type: 'string' },
           { name: 'repo', type: 'string' },
           { name: 'number', type: 'number' },
         ],
         returnType: 'Reviews',
-        run: (owner, repo, number) => {
-          const base = repoPath(this.settings, owner, repo);
+        run: (github, owner, repo, number) => {
+          const settings = through(this.settings, github);
+          const base = repoPath(settings, owner, repo);
           const at_ = `${base}/pulls/${encodeURIComponent(number)}`;
 
           /* Oldest first, which is what makes "the latest one wins" a single pass. */
-          const listed = read(this.settings, { path: `${at_}/reviews?per_page=100` }).json ?? [];
-          const waiting = read(this.settings, { path: `${at_}/requested_reviewers` }).json;
+          const listed = read(settings, { path: `${at_}/reviews?per_page=100` }).json ?? [];
+          const waiting = read(settings, { path: `${at_}/requested_reviewers` }).json;
 
           /*
            * Where each person stands, which is not the same as what they last
@@ -1729,13 +1730,16 @@ minutes for everybody on the PR.`,
           'organization) and a sha, branch or tag. overall is failure, pending, success, or none where ' +
           'nothing has reported; statuses and checks carry each reporter by name.',
         params: [
+          GITHUB,
           { name: 'owner', type: 'string' },
           { name: 'repo', type: 'string' },
           { name: 'ref', type: 'string' },
+          CLASSIC,
         ],
         returnType: 'BuildStatus',
-        run: (owner, repo, ref) => {
-          const base = repoPath(this.settings, owner, repo);
+        run: (github, owner, repo, ref, githubClassic) => {
+          const settings = through(this.settings, github, githubClassic);
+          const base = repoPath(settings, owner, repo);
           const marked = encodeURIComponent(ref);
 
           /*
@@ -1750,10 +1754,10 @@ minutes for everybody on the PR.`,
            * credential when there is one. Each on its own, because a token can be
            * refused one and not the other.
            */
-          const combined = readOrClassic(this.settings, { path: `${base}/commits/${marked}/status` }).json;
+          const combined = readOrClassic(settings, { path: `${base}/commits/${marked}/status` }).json;
           const runs =
             at(
-              readOrClassic(this.settings, { path: `${base}/commits/${marked}/check-runs?per_page=100` }).json,
+              readOrClassic(settings, { path: `${base}/commits/${marked}/check-runs?per_page=100` }).json,
               'check_runs',
             ) ?? [];
 
@@ -1797,6 +1801,7 @@ minutes for everybody on the PR.`,
           'puts a first line saying which lines these are and how many the file has. findInFile finds ' +
           'the line numbers of a pattern without reading the whole file.',
         params: [
+          GITHUB,
           { name: 'owner', type: 'string' },
           { name: 'repo', type: 'string' },
           { name: 'path', type: 'string' },
@@ -1806,8 +1811,9 @@ minutes for everybody on the PR.`,
           { name: 'numbered', type: 'boolean', required: false, default: false },
         ],
         returnType: 'string',
-        run: (owner, repo, path, ref, fromLine, toLine, numbered) => {
-          const text = rawFile(this.settings, owner, repo, path, ref);
+        run: (github, owner, repo, path, ref, fromLine, toLine, numbered) => {
+          const settings = through(this.settings, github);
+          const text = rawFile(settings, owner, repo, path, ref);
           const from = Math.max(Math.floor(Number(fromLine) || 1), 1);
           const to = Math.floor(Number(toLine) || 0);
           /*
@@ -1833,6 +1839,7 @@ minutes for everybody on the PR.`,
           'limit caps the matches listed; matched says how many there were. Then openFile with ' +
           'fromLine and toLine reads around one.',
         params: [
+          GITHUB,
           { name: 'owner', type: 'string' },
           { name: 'repo', type: 'string' },
           { name: 'path', type: 'string' },
@@ -1843,7 +1850,8 @@ minutes for everybody on the PR.`,
           { name: 'limit', type: 'number', required: false, default: 50 },
         ],
         returnType: 'FileMatches',
-        run: (owner, repo, path, pattern, ref, regex, context, limit) => {
+        run: (github, owner, repo, path, pattern, ref, regex, context, limit) => {
+          const settings = through(this.settings, github);
           if (typeof pattern !== 'string' || pattern.length === 0) {
             throw new Error('findInFile needs a pattern to look for');
           }
@@ -1860,7 +1868,7 @@ minutes for everybody on the PR.`,
             matcher = (line) => line.indexOf(pattern) !== -1;
           }
 
-          const lines = linesOf(rawFile(this.settings, owner, repo, path, ref));
+          const lines = linesOf(rawFile(settings, owner, repo, path, ref));
           const around = Math.min(Math.max(Math.floor(Number(context) || 0), 0), 20);
           const cap = Math.min(Math.max(Math.floor(Number(limit) || 0), 1), 500);
           const matches = [];
@@ -1890,15 +1898,17 @@ minutes for everybody on the PR.`,
           'Pass owner and repo (or the repo as owner/name, or an empty owner for the configured ' +
           'organization) and the path from the repository root. limit caps the list.',
         params: [
+          GITHUB,
           { name: 'owner', type: 'string' },
           { name: 'repo', type: 'string' },
           { name: 'path', type: 'string' },
           { name: 'limit', type: 'number', required: false, default: 20 },
         ],
         returnType: 'FileHistory',
-        run: (owner, repo, path, limit) => {
-          const base = repoPath(this.settings, owner, repo);
-          const commits = read(this.settings, {
+        run: (github, owner, repo, path, limit) => {
+          const settings = through(this.settings, github);
+          const base = repoPath(settings, owner, repo);
+          const commits = read(settings, {
             path: `${base}/commits?path=${encodeURIComponent(path)}&per_page=${pageSize(limit)}`,
           }).json;
           return {
@@ -1924,6 +1934,7 @@ minutes for everybody on the PR.`,
           'Answers the task\'s id, state and url; follow it with agentTask. Needs a user token with ' +
           'Copilot access.',
         params: [
+          GITHUB,
           { name: 'owner', type: 'string' },
           { name: 'repo', type: 'string' },
           { name: 'prompt', type: 'string' },
@@ -1931,11 +1942,12 @@ minutes for everybody on the PR.`,
           { name: 'model', type: 'string', required: false, default: '' },
         ],
         returnType: 'AgentTask',
-        run: (owner, repo, prompt, baseRef, model) => {
+        run: (github, owner, repo, prompt, baseRef, model) => {
+          const settings = through(this.settings, github);
           if (typeof prompt !== 'string' || prompt.trim().length === 0) {
             throw new Error('an agent task needs a prompt saying what to do');
           }
-          const base = repoPath(this.settings, owner, repo);
+          const base = repoPath(settings, owner, repo);
           /*
            * create_pull_request said out loud. GitHub's reference gives it a
            * default of false, and a task that opens no pull request leaves
@@ -1946,11 +1958,11 @@ minutes for everybody on the PR.`,
           if (typeof baseRef === 'string' && baseRef.length > 0) {
             body.base_ref = baseRef;
           }
-          const chosen = chosenModel(this.settings, model);
+          const chosen = chosenModel(settings, model);
           if (chosen !== null) {
             body.model = chosen;
           }
-          const made = read(this.settings, { method: 'POST', path: `/agents${base}/tasks`, body: body }).json;
+          const made = read(settings, { method: 'POST', path: `/agents${base}/tasks`, body: body }).json;
           return {
             id: at(made, 'id'),
             state: at(made, 'state'),
@@ -1966,7 +1978,7 @@ minutes for everybody on the PR.`,
           'The models GitHub Copilot offers this token\'s plan, for createAgentTask\'s model: id, name, ' +
           'vendor and whether it is a preview, plus the plugin\'s default. The cloud agent takes fewer ' +
           'than chat does, and refuses one it does not take. Needs a user token with Copilot access.',
-        params: [],
+        params: [GITHUB],
         returnType: 'AgentModels',
         /*
          * Copilot's own list, from its own API: the agent-tasks reference names
@@ -1975,8 +1987,9 @@ minutes for everybody on the PR.`,
          * The integration id is the one GitHub's CLI sends, which that API
          * accepts with a personal token.
          */
-        run: () => {
-          const answered = call(this.settings, {
+        run: (github) => {
+          const settings = through(this.settings, github);
+          const answered = call(settings, {
             url: COPILOT_MODELS,
             path: '/models',
             headers: { 'copilot-integration-id': 'copilot-developer-cli' },
@@ -1999,7 +2012,7 @@ minutes for everybody on the PR.`,
               preview: at(one, 'preview') === true,
             }))
             .filter((one) => typeof one.id === 'string');
-          return { models: models, defaultModel: chosenModel(this.settings, '') };
+          return { models: models, defaultModel: chosenModel(settings, '') };
         },
       }),
 
@@ -2011,6 +2024,7 @@ minutes for everybody on the PR.`,
           'takes. Pass owner and repo (or the repo as owner/name, or an empty owner for the configured ' +
           'organization) and the task id createAgentTask answered.',
         params: [
+          GITHUB,
           { name: 'owner', type: 'string' },
           { name: 'repo', type: 'string' },
           { name: 'taskId', type: 'string' },
@@ -2021,9 +2035,10 @@ minutes for everybody on the PR.`,
          * preview and its shape still moves, and here a moved shape should be
          * new data in the answer rather than data this file quietly drops.
          */
-        run: (owner, repo, taskId) => {
-          const base = repoPath(this.settings, owner, repo);
-          return read(this.settings, {
+        run: (github, owner, repo, taskId) => {
+          const settings = through(this.settings, github);
+          const base = repoPath(settings, owner, repo);
+          return read(settings, {
             path: `/agents${base}/tasks/${encodeURIComponent(String(taskId))}`,
           }).json;
         },
@@ -2034,10 +2049,11 @@ minutes for everybody on the PR.`,
         description:
           'The logs of one Copilot agent session: the agent\'s own account of what it read, decided and ' +
           'changed. Pass a session id from agentTask\'s sessions. The answer is the log text itself.',
-        params: [{ name: 'sessionId', type: 'string' }],
+        params: [GITHUB, { name: 'sessionId', type: 'string' }],
         returnType: 'string',
-        run: (sessionId) => {
-          const answered = read(this.settings, {
+        run: (github, sessionId) => {
+          const settings = through(this.settings, github);
+          const answered = read(settings, {
             path: `/agents/sessions/${encodeURIComponent(String(sessionId))}/logs`,
           });
           return answered.body;
@@ -2052,21 +2068,23 @@ minutes for everybody on the PR.`,
           'configured organization), the number of the task\'s pull request (agentTask answers it), and ' +
           'what to say. Answers the comment\'s id and url.',
         params: [
+          GITHUB,
           { name: 'owner', type: 'string' },
           { name: 'repo', type: 'string' },
           { name: 'pullNumber', type: 'number' },
           { name: 'message', type: 'string' },
         ],
         returnType: 'Comment',
-        run: (owner, repo, pullNumber, message) => {
-          const base = repoPath(this.settings, owner, repo);
+        run: (github, owner, repo, pullNumber, message) => {
+          const settings = through(this.settings, github);
+          const base = repoPath(settings, owner, repo);
           /*
            * Steering is a PR comment that mentions @copilot — that is GitHub's
            * own mechanism, not a workaround — so the mention is guaranteed here
            * rather than hoped for in the message.
            */
           const said = /(^|\s)@copilot\b/i.test(message) ? message : `@copilot ${message}`;
-          const made = read(this.settings, {
+          const made = read(settings, {
             method: 'POST',
             path: `${base}/issues/${pullNumber}/comments`,
             body: { body: said },
@@ -2083,15 +2101,17 @@ minutes for everybody on the PR.`,
           'or issue number, and the comment as GitHub markdown. Answers the comment\'s id and url. For a ' +
           'comment on a line of the diff, use reviewComment instead.',
         params: [
+          GITHUB,
           { name: 'owner', type: 'string' },
           { name: 'repo', type: 'string' },
           { name: 'number', type: 'number' },
           { name: 'text', type: 'string' },
         ],
         returnType: 'Comment',
-        run: (owner, repo, number, text) => {
-          const base = repoPath(this.settings, owner, repo);
-          const made = read(this.settings, {
+        run: (github, owner, repo, number, text) => {
+          const settings = through(this.settings, github);
+          const base = repoPath(settings, owner, repo);
+          const made = read(settings, {
             method: 'POST',
             path: `${base}/issues/${number}/comments`,
             body: { body: text },
@@ -2109,6 +2129,7 @@ minutes for everybody on the PR.`,
           'about - or 0 to speak about the file as a whole - and the comment as GitHub markdown. ' +
           'Answers the comment\'s id and url; replyToComment threads onto it.',
         params: [
+          GITHUB,
           { name: 'owner', type: 'string' },
           { name: 'repo', type: 'string' },
           { name: 'number', type: 'number' },
@@ -2117,14 +2138,15 @@ minutes for everybody on the PR.`,
           { name: 'text', type: 'string' },
         ],
         returnType: 'Comment',
-        run: (owner, repo, number, path, line, text) => {
-          const base = repoPath(this.settings, owner, repo);
+        run: (github, owner, repo, number, path, line, text) => {
+          const settings = through(this.settings, github);
+          const base = repoPath(settings, owner, repo);
           /*
            * A review comment is anchored to a commit, and the anchor a reader
            * expects is the head of the pull request as it stands — so it is
            * read here rather than asked of the caller.
            */
-          const pull = read(this.settings, { path: `${base}/pulls/${number}` }).json;
+          const pull = read(settings, { path: `${base}/pulls/${number}` }).json;
           const body = { body: text, commit_id: at(at(pull, 'head'), 'sha'), path: path };
           if (typeof line === 'number' && line > 0) {
             body.line = line;
@@ -2132,7 +2154,7 @@ minutes for everybody on the PR.`,
           } else {
             body.subject_type = 'file';
           }
-          const made = read(this.settings, {
+          const made = read(settings, {
             method: 'POST',
             path: `${base}/pulls/${number}/comments`,
             body: body,
@@ -2149,6 +2171,7 @@ minutes for everybody on the PR.`,
           'review comment being answered - reviewComment answers one, and a review_comment webhook ' +
           'carries one - and the reply as GitHub markdown. Answers the reply\'s id and url.',
         params: [
+          GITHUB,
           { name: 'owner', type: 'string' },
           { name: 'repo', type: 'string' },
           { name: 'number', type: 'number' },
@@ -2156,9 +2179,10 @@ minutes for everybody on the PR.`,
           { name: 'text', type: 'string' },
         ],
         returnType: 'Comment',
-        run: (owner, repo, number, commentId, text) => {
-          const base = repoPath(this.settings, owner, repo);
-          const made = read(this.settings, {
+        run: (github, owner, repo, number, commentId, text) => {
+          const settings = through(this.settings, github);
+          const base = repoPath(settings, owner, repo);
+          const made = read(settings, {
             method: 'POST',
             path: `${base}/pulls/${number}/comments/${commentId}/replies`,
             body: { body: text },
@@ -2177,20 +2201,22 @@ minutes for everybody on the PR.`,
           'unresolved counts the threads still open. A comment\'s id in a thread is what ' +
           'replyToComment takes. Who approved is reviews\' answer, not this.',
         params: [
+          GITHUB,
           { name: 'owner', type: 'string' },
           { name: 'repo', type: 'string' },
           { name: 'number', type: 'number' },
         ],
         returnType: 'PullComments',
-        run: (owner, repo, number) => {
-          const [who, name] = repoParts(this.settings, owner, repo);
+        run: (github, owner, repo, number) => {
+          const settings = through(this.settings, github);
+          const [who, name] = repoParts(settings, owner, repo);
           /*
            * GraphQL rather than REST, because only GraphQL knows a thread is
            * resolved: REST hands back loose comments with a reply pointer,
            * and "is anything still open" is the question this is asked.
            */
           const data = graphql(
-            this.settings,
+            settings,
             `query($owner: String!, $name: String!, $number: Int!) {
               repository(owner: $owner, name: $name) {
                 pullRequest(number: $number) {
@@ -2257,19 +2283,21 @@ minutes for everybody on the PR.`,
           'Approve only what you have read whole and would merge. GitHub refuses an approval of a ' +
           'pull request the token\'s own account opened. Answers the review as reviews lists it.',
         params: [
+          GITHUB,
           { name: 'owner', type: 'string' },
           { name: 'repo', type: 'string' },
           { name: 'number', type: 'number' },
           { name: 'text', type: 'string', required: false, default: '' },
         ],
         returnType: 'Review',
-        run: (owner, repo, number, text) => {
-          const base = repoPath(this.settings, owner, repo);
+        run: (github, owner, repo, number, text) => {
+          const settings = through(this.settings, github);
+          const base = repoPath(settings, owner, repo);
           const body = { event: 'APPROVE' };
           if (typeof text === 'string' && text.length > 0) {
             body.body = text;
           }
-          const made = read(this.settings, {
+          const made = read(settings, {
             method: 'POST',
             path: `${base}/pulls/${number}/reviews`,
             body: body,
@@ -2293,6 +2321,7 @@ minutes for everybody on the PR.`,
           'description is replaced whole, not appended to: read it with openPull first to change part ' +
           'of it. Answers the number, title, description and url as they stand afterwards.',
         params: [
+          GITHUB,
           { name: 'owner', type: 'string' },
           { name: 'repo', type: 'string' },
           { name: 'number', type: 'number' },
@@ -2300,7 +2329,8 @@ minutes for everybody on the PR.`,
           { name: 'body', type: 'string', required: false, default: '' },
         ],
         returnType: 'PullText',
-        run: (owner, repo, number, title, body) => {
+        run: (github, owner, repo, number, title, body) => {
+          const settings = through(this.settings, github);
           /*
            * Empty means unchanged rather than blank: a pull request cannot
            * have an empty title, and wiping a description is something nobody
@@ -2316,8 +2346,8 @@ minutes for everybody on the PR.`,
           if (Object.keys(changes).length === 0) {
             throw new Error('there is nothing to change: pass a new title, a new description, or both');
           }
-          const base = repoPath(this.settings, owner, repo);
-          const edited = read(this.settings, {
+          const base = repoPath(settings, owner, repo);
+          const edited = read(settings, {
             method: 'PATCH',
             path: `${base}/pulls/${number}`,
             body: changes,
@@ -2339,12 +2369,13 @@ minutes for everybody on the PR.`,
           'configured organization) and the PR number. Answers the number, whether it is still a draft ' +
           'and its url - draft false is the proof it moved. A PR already out of draft is left as it is.',
         params: [
+          GITHUB,
           { name: 'owner', type: 'string' },
           { name: 'repo', type: 'string' },
           { name: 'number', type: 'number' },
         ],
         returnType: 'DraftState',
-        run: (owner, repo, number) => drafted(this.settings, owner, repo, number, false),
+        run: (github, owner, repo, number) => drafted(through(this.settings, github), owner, repo, number, false),
       }),
 
       new OrknuxFunction({
@@ -2355,12 +2386,13 @@ minutes for everybody on the PR.`,
           'organization) and the PR number. Answers the number, whether it is now a draft and its url. ' +
           'A PR already in draft is left as it is.',
         params: [
+          GITHUB,
           { name: 'owner', type: 'string' },
           { name: 'repo', type: 'string' },
           { name: 'number', type: 'number' },
         ],
         returnType: 'DraftState',
-        run: (owner, repo, number) => drafted(this.settings, owner, repo, number, true),
+        run: (github, owner, repo, number) => drafted(through(this.settings, github), owner, repo, number, true),
       }),
     ];
   }

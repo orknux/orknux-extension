@@ -101,10 +101,9 @@ test('the github plugin declares what the server would accept', async () => {
   assert.deepEqual(validate(inspected), []);
 
   /*
-   * GitHub is reached through connections of the plugin's own kind - the
-   * fine-grained token's and the classic one's - and the three parameters
-   * they replaced stay, deprecated and last, for an installation set up
-   * before 1.13.0. None is required, because the plugin has two halves — a
+   * GitHub is reached through connections of the plugin's own kind, handed to
+   * each call rather than set on the plugin's page (see the test below), so
+   * what the page asks for is only what is not a connection. None is required, because the plugin has two halves — a
    * webhook-only workspace never sets a connection, an API-only one never
    * sets the secret.
    */
@@ -115,23 +114,18 @@ test('the github plugin declares what the server would accept', async () => {
   assert.deepEqual(
     inspected.parameters.map((parameter) => [parameter.name, parameter.type, parameter.connectionType ?? null]),
     [
-      ['github', 'connection', 'github'],
-      ['githubClassic', 'connection', 'github'],
       ['webhookSecret', 'string', null],
       ['defaultModel', 'string', null],
       ['organization', 'string', null],
-      ['token', 'string', null],
-      ['classicToken', 'string', null],
-      ['apiUrl', 'string', null],
     ],
   );
   assert.deepEqual(
     inspected.parameters.map((parameter) => parameter.secret),
-    [false, false, true, false, false, true, true, false],
+    [true, false, false],
   );
   assert.deepEqual(
     inspected.parameters.map((parameter) => parameter.required),
-    [false, false, false, false, false, false, false, false],
+    [false, false, false],
   );
 
   assert.deepEqual(inspected.permissions, ['TEXT_ENCODING']);
@@ -192,8 +186,8 @@ test('github pullComments groups the diff comments into threads and counts the o
   const url = new URL(`../../plugins/github/github.js`, import.meta.url);
   const { default: Github } = await import(url.href);
   const plugin = Object.create(Github.prototype);
-  Object.defineProperty(plugin, 'settings', { value: Object.freeze({ token: 'ghp_x', organization: 'acme' }) });
-  const run = (name, ...args) => plugin.functions().find((one) => one.name === name).run(...args);
+  Object.defineProperty(plugin, 'settings', { value: Object.freeze({ github: githubConnection('https://api.github.com', 'ghp_x'), organization: 'acme' }) });
+  const run = (name, ...args) => viaConnection(plugin).find((one) => one.name === name).run(...args);
 
   const said = (id, login, body) => ({
     databaseId: id,
@@ -279,8 +273,8 @@ test('github compare says which way head moved from base, a page of commits at a
   const url = new URL(`../../plugins/github/github.js`, import.meta.url);
   const { default: Github } = await import(url.href);
   const plugin = Object.create(Github.prototype);
-  Object.defineProperty(plugin, 'settings', { value: Object.freeze({ token: 'ghp_x', organization: 'acme' }) });
-  const compare = plugin.functions().find((one) => one.name === 'compare');
+  Object.defineProperty(plugin, 'settings', { value: Object.freeze({ github: githubConnection('https://api.github.com', 'ghp_x'), organization: 'acme' }) });
+  const compare = viaConnection(plugin).find((one) => one.name === 'compare');
 
   const commit = (n) => ({
     sha: `sha${n}`,
@@ -331,8 +325,8 @@ test('github editPull sends only what was given, and refuses to send nothing', a
   const url = new URL(`../../plugins/github/github.js`, import.meta.url);
   const { default: Github } = await import(url.href);
   const plugin = Object.create(Github.prototype);
-  Object.defineProperty(plugin, 'settings', { value: Object.freeze({ token: 'ghp_x', organization: 'acme' }) });
-  const editPull = plugin.functions().find((one) => one.name === 'editPull');
+  Object.defineProperty(plugin, 'settings', { value: Object.freeze({ github: githubConnection('https://api.github.com', 'ghp_x'), organization: 'acme' }) });
+  const editPull = viaConnection(plugin).find((one) => one.name === 'editPull');
 
   const asked = [];
   const door = globalThis.orknux.http.request;
@@ -370,8 +364,8 @@ test('github openFile reads a numbered range and says how long the file is, and 
   const url = new URL(`../../plugins/github/github.js`, import.meta.url);
   const { default: Github } = await import(url.href);
   const plugin = Object.create(Github.prototype);
-  Object.defineProperty(plugin, 'settings', { value: Object.freeze({ token: 'ghp_x', organization: 'acme' }) });
-  const openFile = plugin.functions().find((one) => one.name === 'openFile');
+  Object.defineProperty(plugin, 'settings', { value: Object.freeze({ github: githubConnection('https://api.github.com', 'ghp_x'), organization: 'acme' }) });
+  const openFile = viaConnection(plugin).find((one) => one.name === 'openFile');
 
   const file = Array.from({ length: 15 }, (_, index) => `line ${index + 1}`).join('\n') + '\n';
   const asked = [];
@@ -408,8 +402,8 @@ test('github findInFile answers line numbers, by text or by regex, with context 
   const url = new URL(`../../plugins/github/github.js`, import.meta.url);
   const { default: Github } = await import(url.href);
   const plugin = Object.create(Github.prototype);
-  Object.defineProperty(plugin, 'settings', { value: Object.freeze({ token: 'ghp_x', organization: 'acme' }) });
-  const findInFile = plugin.functions().find((one) => one.name === 'findInFile');
+  Object.defineProperty(plugin, 'settings', { value: Object.freeze({ github: githubConnection('https://api.github.com', 'ghp_x'), organization: 'acme' }) });
+  const findInFile = viaConnection(plugin).find((one) => one.name === 'findInFile');
 
   const file = ['import x', 'function rate() {', '  return 1;', '}', '', 'function rates() {', '  return 2;', '}'].join('\r\n');
   const door = globalThis.orknux.http.request;
@@ -450,7 +444,7 @@ test('github takes a draft to review through GraphQL, and leaves one already the
   const withSettings = (settings) => {
     const plugin = Object.create(Github.prototype);
     Object.defineProperty(plugin, 'settings', { value: Object.freeze(settings) });
-    return (name) => plugin.functions().find((one) => one.name === name);
+    return (name) => viaConnection(plugin).find((one) => one.name === name);
   };
 
   const asked = [];
@@ -478,17 +472,17 @@ test('github takes a draft to review through GraphQL, and leaves one already the
         json: { number: 7, draft: draft, state: 'open', node_id: 'PR_kw7', html_url: 'https://github.com/acme/api/pull/7' },
       };
     };
-    moved = withSettings({ token: 'ghp_x', organization: 'acme' })('markReadyForReview').run('', 'api', 7);
+    moved = withSettings({ github: githubConnection('https://api.github.com', 'ghp_x'), organization: 'acme' })('markReadyForReview').run('', 'api', 7);
 
     /* Already out of draft: answered as it is, and no mutation sent. */
     draft = false;
     const before = asked.length;
-    unmoved = withSettings({ token: 'ghp_x', organization: 'acme' })('markReadyForReview').run('', 'api', 7);
+    unmoved = withSettings({ github: githubConnection('https://api.github.com', 'ghp_x'), organization: 'acme' })('markReadyForReview').run('', 'api', 7);
     assert.equal(asked.length, before + 1);
 
     /* An Enterprise Server answers GraphQL beside /api, not under /api/v3. */
     draft = true;
-    withSettings({ token: 'ghp_x', organization: 'acme', apiUrl: 'https://ghes.example.com/api/v3' })(
+    withSettings({ github: githubConnection('https://ghes.example.com/api/v3', 'ghp_x'), organization: 'acme' })(
       'markReadyForReview',
     ).run('', 'api', 7);
     enterprise = asked.at(-1).url;
@@ -499,7 +493,7 @@ test('github takes a draft to review through GraphQL, and leaves one already the
         ? { status: 200, headers: {}, body: '{}', json: { errors: [{ message: 'Resource not accessible by integration' }] } }
         : { status: 200, headers: {}, body: '{}', json: { number: 7, draft: true, state: 'open', node_id: 'PR_kw7' } };
     try {
-      withSettings({ token: 'ghp_x', organization: 'acme' })('markReadyForReview').run('', 'api', 7);
+      withSettings({ github: githubConnection('https://api.github.com', 'ghp_x'), organization: 'acme' })('markReadyForReview').run('', 'api', 7);
     } catch (thrown) {
       refused = thrown;
     }
@@ -523,9 +517,9 @@ test('github reviews answer where each person stands, not what they last did', a
 
   const plugin = Object.create(Github.prototype);
   Object.defineProperty(plugin, 'settings', {
-    value: Object.freeze({ token: 'ghp_x', organization: 'acme' }),
+    value: Object.freeze({ github: githubConnection('https://api.github.com', 'ghp_x'), organization: 'acme' }),
   });
-  const call = (name) => plugin.functions().find((one) => one.name === name);
+  const call = (name) => viaConnection(plugin).find((one) => one.name === name);
 
   /*
    * The history GitHub actually keeps, which is every event rather than a
@@ -622,7 +616,7 @@ test('github buildStatus asks again with the classic token where the fine-graine
   const withSettings = (settings) => {
     const plugin = Object.create(Github.prototype);
     Object.defineProperty(plugin, 'settings', { value: Object.freeze(settings) });
-    return plugin.functions().find((one) => one.name === 'buildStatus');
+    return viaConnection(plugin).find((one) => one.name === 'buildStatus');
   };
 
   const green = { status: 200, headers: {}, body: '{}', json: { state: 'success', sha: 'abc', statuses: [{ context: 'ci', state: 'success' }] } };
@@ -646,7 +640,7 @@ test('github buildStatus asks again with the classic token where the fine-graine
       }
       return runs;
     };
-    const built = withSettings({ token: 'github_pat_fine', classicToken: 'ghp_classic', organization: 'acme' }).run(
+    const built = withSettings({ github: githubConnection('https://api.github.com', 'github_pat_fine'), githubClassic: githubConnection('https://api.github.com', 'ghp_classic'), organization: 'acme' }).run(
       '',
       'api',
       'abc',
@@ -662,7 +656,7 @@ test('github buildStatus asks again with the classic token where the fine-graine
     /* Without a classic token, the 403 is the error it always was — and no second request. */
     asked = [];
     assert.throws(
-      () => withSettings({ token: 'github_pat_fine', organization: 'acme' }).run('', 'api', 'abc'),
+      () => withSettings({ github: githubConnection('https://api.github.com', 'github_pat_fine'), organization: 'acme' }).run('', 'api', 'abc'),
       /GitHub answered 403: Resource not accessible by personal access token for \/repos\/acme\/api\/commits\/abc\/status/,
     );
     assert.deepEqual(carried(), ['Bearer github_pat_fine status']);
@@ -674,7 +668,7 @@ test('github buildStatus asks again with the classic token where the fine-graine
       return what.url.endsWith('/status') ? refused : runs;
     };
     assert.throws(
-      () => withSettings({ token: 'github_pat_fine', classicToken: 'ghp_classic', organization: 'acme' }).run('', 'api', 'abc'),
+      () => withSettings({ github: githubConnection('https://api.github.com', 'github_pat_fine'), githubClassic: githubConnection('https://api.github.com', 'ghp_classic'), organization: 'acme' }).run('', 'api', 'abc'),
       /GitHub answered 403/,
     );
     assert.deepEqual(carried(), ['Bearer github_pat_fine status', 'Bearer ghp_classic status']);
@@ -695,7 +689,7 @@ test('github buildStatus asks again with the classic token where the fine-graine
       }
       return runs;
     };
-    const unseen = withSettings({ token: 'github_pat_fine', classicToken: 'ghp_classic', organization: 'acme' }).run('', 'api', 'abc');
+    const unseen = withSettings({ github: githubConnection('https://api.github.com', 'github_pat_fine'), githubClassic: githubConnection('https://api.github.com', 'ghp_classic'), organization: 'acme' }).run('', 'api', 'abc');
     assert.equal(unseen.overall, 'success');
     assert.deepEqual(carried(), [
       'Bearer github_pat_fine status',
@@ -710,7 +704,7 @@ test('github buildStatus asks again with the classic token where the fine-graine
       return { status: 404, headers: {}, body: '{}', json: { message: 'Not Found' } };
     };
     assert.throws(
-      () => withSettings({ token: 'github_pat_fine', classicToken: 'ghp_classic', organization: 'acme' }).run('', 'api', 'abc'),
+      () => withSettings({ github: githubConnection('https://api.github.com', 'github_pat_fine'), githubClassic: githubConnection('https://api.github.com', 'ghp_classic'), organization: 'acme' }).run('', 'api', 'abc'),
       /GitHub answered 404: Not Found for \/repos\/acme\/api\/commits\/abc\/status/,
     );
     assert.deepEqual(carried(), ['Bearer github_pat_fine status', 'Bearer ghp_classic status']);
@@ -721,7 +715,7 @@ test('github buildStatus asks again with the classic token where the fine-graine
       asked.push(what);
       return what.url.endsWith('/status') ? green : runs;
     };
-    withSettings({ token: 'github_pat_fine', classicToken: 'ghp_classic', organization: 'acme' }).run('', 'api', 'abc');
+    withSettings({ github: githubConnection('https://api.github.com', 'github_pat_fine'), githubClassic: githubConnection('https://api.github.com', 'ghp_classic'), organization: 'acme' }).run('', 'api', 'abc');
     assert.ok(asked.every((one) => one.headers.authorization === 'Bearer github_pat_fine'));
 
     /* The same fallback through the two connections that replaced the tokens. */
@@ -759,8 +753,54 @@ test('a github api call without a connection is a thrown sentence, not a request
   const { default: Github } = await import(url.href);
   const declared = new Github().functions().find((one) => one.name === 'searchPulls');
 
-  assert.throws(() => declared.run('anything', 0), /github parameter is not set - point it at a GitHub connection/);
+  assert.throws(() => declared.run(undefined, 'anything', 0), /no GitHub connection was given - name one as github/);
 });
+
+test('every github api function takes its connection as an argument, and the plugin page asks for none', async () => {
+  /*
+   * As Prometheus and Kafka take theirs: an agent names one of the connections
+   * it was granted, so nothing is set on the Plugins page. Only the webhook
+   * half, which never calls GitHub, takes none; only buildStatus takes the
+   * classic fallback, last and optional.
+   */
+  const inspected = await inspect(shipped('github'));
+  assert.ok(!inspected.parameters.some((parameter) => parameter.type === 'connection'));
+  for (const declared of inspected.functions) {
+    const names = declared.params.map((param) => param.name);
+    if (declared.name === 'verify' || declared.name === 'describe') {
+      assert.ok(!names.includes('github'), declared.name);
+      continue;
+    }
+    assert.equal(names[0], 'github', declared.name);
+    assert.equal(declared.params[0].type, 'connection', declared.name);
+    assert.equal(names.includes('githubClassic'), declared.name === 'buildStatus', declared.name);
+  }
+  assert.equal(inspected.functions.find((one) => one.name === 'buildStatus').params.at(-1).required, false);
+});
+
+/*
+ * A plugin's functions as the tests call them: the connections the settings
+ * name handed over as the call's own arguments, which is where the server puts
+ * them since 2.0.0 - `github` first, and buildStatus's `githubClassic` last.
+ */
+function viaConnection(plugin) {
+  const held = plugin.settings ?? {};
+  return plugin.functions().map((declared) => {
+    const names = (declared.params ?? []).map((param) => param.name);
+    if (names[0] !== 'github') return declared;
+    const classic = names.at(-1) === 'githubClassic';
+    const middle = names.length - 1 - (classic ? 1 : 0);
+    return {
+      ...declared,
+      name: declared.name,
+      params: declared.params,
+      run: (...args) =>
+        classic
+          ? declared.run(held.github, ...args.slice(0, middle), ...Array(Math.max(0, middle - args.length)).fill(undefined), held.githubClassic)
+          : declared.run(held.github, ...args),
+    };
+  });
+}
 
 /*
  * A GitHub connection as the server hands one to the plugin that declared its
@@ -777,13 +817,13 @@ const githubConnection = (url, token) =>
     headers: Object.freeze({ Authorization: 'Bearer ' + token }),
   });
 
-test('github asks the connection it is pointed at, and the old token only while there is none', async () => {
+test('github asks the connection it is pointed at, and nothing else', async () => {
   const url = new URL(`../../plugins/github/github.js`, import.meta.url);
   const { default: Github } = await import(url.href);
   const withSettings = (settings, name) => {
     const plugin = Object.create(Github.prototype);
     Object.defineProperty(plugin, 'settings', { value: Object.freeze(settings) });
-    return plugin.functions().find((one) => one.name === name);
+    return viaConnection(plugin).find((one) => one.name === name);
   };
 
   const asked = [];
@@ -799,16 +839,18 @@ test('github asks the connection it is pointed at, and the old token only while 
 
     /* An Enterprise Server connection: its address is the API root, its header the credential - sent once. */
     const ghes = githubConnection('https://ghes.example.com/api/v3/', 'ghp_conn');
-    withSettings({ github: ghes, token: 'stale', apiUrl: 'https://old.example.com' }, 'searchPulls').run('bug', 5);
+    withSettings({ github: ghes }, 'searchPulls').run('bug', 5);
     assert.ok(asked[0].url.startsWith('https://ghes.example.com/api/v3/search/issues?'), asked[0].url);
     assert.equal(asked[0].headers.authorization, 'Bearer ghp_conn');
     assert.ok(!('Authorization' in asked[0].headers), 'the connection header is not sent twice under two spellings');
 
-    /* And an installation set up before the connection still reads its old token and root. */
+    /* The settings the connection replaced are gone: a token there is not read, and the call says what to set. */
     asked.length = 0;
-    withSettings({ token: 'ghp_old', apiUrl: 'https://old.example.com/api/v3' }, 'searchPulls').run('bug', 5);
-    assert.ok(asked[0].url.startsWith('https://old.example.com/api/v3/search/issues?'), asked[0].url);
-    assert.equal(asked[0].headers.authorization, 'Bearer ghp_old');
+    assert.throws(
+      () => withSettings({ token: 'ghp_old', apiUrl: 'https://old.example.com/api/v3' }, 'searchPulls').run('bug', 5),
+      /no GitHub connection was given/,
+    );
+    assert.equal(asked.length, 0);
   } finally {
     globalThis.orknux.http.request = door;
   }
@@ -5470,7 +5512,7 @@ test('github createAgentTask asks for the model it was given, the default otherw
   const withSettings = (settings) => {
     const plugin = Object.create(Github.prototype);
     Object.defineProperty(plugin, 'settings', { value: Object.freeze(settings) });
-    return (name, ...args) => plugin.functions().find((one) => one.name === name).run(...args);
+    return (name, ...args) => viaConnection(plugin).find((one) => one.name === name).run(...args);
   };
 
   const asked = [];
@@ -5496,8 +5538,8 @@ test('github createAgentTask asks for the model it was given, the default otherw
       return { status: 201, headers: {}, body: '', json: { id: 't1', state: 'queued', html_url: 'https://github.com/acme/api/tasks/t1' } };
     };
 
-    const plain = withSettings({ token: 'ghp_x', organization: 'acme' });
-    const configured = withSettings({ token: 'ghp_x', organization: 'acme', defaultModel: ' gpt-5.4 ' });
+    const plain = withSettings({ github: githubConnection('https://api.github.com', 'ghp_x'), organization: 'acme' });
+    const configured = withSettings({ github: githubConnection('https://api.github.com', 'ghp_x'), organization: 'acme', defaultModel: ' gpt-5.4 ' });
 
     plain('createAgentTask', '', 'api', 'Fix it', '', '');
     configured('createAgentTask', '', 'api', 'Fix it', '', '');

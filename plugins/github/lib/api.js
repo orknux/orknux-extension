@@ -45,8 +45,8 @@ function connectionOf(settings, name) {
   }
   if (typeof connection !== 'object' || typeof connection.url !== 'string' || connection.url.length === 0) {
     throw new Error(
-      `the ${name} parameter names a connection that is not a GitHub connection of this plugin's ` +
-        'kind, so its address never reached the plugin - point it at a GitHub connection, on a server ' +
+      `the ${name} connection given is not a GitHub connection of this plugin's ` +
+        'kind, so its address never reached the plugin - name a GitHub connection, on a server ' +
         'that hands one over',
     );
   }
@@ -66,53 +66,41 @@ function connectionHeaders(connection, name) {
   }
   if (typeof headers.authorization !== 'string' || headers.authorization.length === 0) {
     throw new Error(
-      `the GitHub connection the ${name} parameter names sends no credential - give it a Bearer token`,
+      `the GitHub connection given as ${name} sends no credential - give it a Bearer token`,
     );
   }
   return headers;
 }
 
-/** The API root, without its trailing slash: the connection's, else `apiUrl`, else api.github.com. */
+/** The API root, without its trailing slash: the connection's, else api.github.com. */
 function apiRoot(settings) {
   const connection = connectionOf(settings, 'github');
-  const configured = connection !== null ? connection.url : settings.apiUrl;
+  const configured = connection !== null ? connection.url : null;
   const chosen =
     typeof configured === 'string' && configured.length > 0 ? configured : 'https://api.github.com';
   return chosen.endsWith('/') ? chosen.slice(0, -1) : chosen;
 }
 
-/**
- * What a call authenticates with: the `github` connection's headers, or - for
- * an installation set up before there was one - the deprecated `token`
- * parameter, spelled as a Bearer token. The connection wins where both are set.
- */
+/** What a call authenticates with: the `github` connection's headers. */
 function credential(settings) {
   const connection = connectionOf(settings, 'github');
-  if (connection !== null) {
-    return connectionHeaders(connection, 'github');
-  }
-  const token = settings.token;
-  if (typeof token !== 'string' || token.length === 0) {
+  if (connection === null) {
     throw new Error(
-      "the plugin's github parameter is not set - point it at a GitHub connection - and every " +
+      "no GitHub connection was given - name one as github, from the connections this agent was granted - and every " +
         'GitHub API call needs it',
     );
   }
-  return { authorization: 'Bearer ' + token };
+  return connectionHeaders(connection, 'github');
 }
 
 /**
  * The credential `readOrClassic` asks again with: the `githubClassic`
- * connection's, else the deprecated `classicToken` parameter. Null where
- * neither is set, which means there is nothing to fall back to.
+ * connection's. Null where it is not set, which means there is nothing to fall
+ * back to.
  */
 function classicCredential(settings) {
   const connection = connectionOf(settings, 'githubClassic');
-  if (connection !== null) {
-    return connectionHeaders(connection, 'githubClassic');
-  }
-  const classic = settings.classicToken;
-  return typeof classic === 'string' && classic.length > 0 ? { authorization: 'Bearer ' + classic } : null;
+  return connection !== null ? connectionHeaders(connection, 'githubClassic') : null;
 }
 
 /**
@@ -210,7 +198,7 @@ export function read(settings, asked) {
  * fine-grained tokens is the usual case — draws a 404, because GitHub does not
  * admit a private repository exists to a token it will not show it to. Both
  * are asked again under the classic credential - the `githubClassic`
- * connection, or the deprecated `classicToken` - where one is configured; every other
+ * connection - where one is configured; every other
  * answer, and either with nothing to fall back to, is what `read` would have
  * made of it.
  *
