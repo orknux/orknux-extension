@@ -263,7 +263,19 @@ jobs:
             sha="$(git log -1 --format=%H -S"\"version\": \"$version\"" \
               -- "plugins/$key/plugin.json" || true)"
             if [ -n "$sha" ]; then
-              git log -1 --format='%s%n%n%b' "$sha" > notes.md
+              # Less the trailers - Co-Authored-By, Claude-Session, Signed-off-by:
+              # they say who made the commit, not what changed, and a listing is
+              # read by somebody deciding whether to update. Git decides what a
+              # trailer is, so a body line that merely has a colon in it stays.
+              git log -1 --format='%B' "$sha" | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' > message.txt
+              git interpret-trailers --only-trailers --only-input < message.txt > trailers.txt
+              if [ -s trailers.txt ]; then
+                lines=$(wc -l < trailers.txt)
+                head -n "-$lines" message.txt | sed -e :a -e '/^\n*$/{$d;N;ba' -e '}' > notes.md
+              else
+                cp message.txt notes.md
+              fi
+              rm -f message.txt trailers.txt
 
               # The schema takes 4000 characters and a commit body has no such
               # ceiling. Cut on a paragraph rather than mid-sentence, and say
