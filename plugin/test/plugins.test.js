@@ -115,17 +115,20 @@ test('the github plugin declares what the server would accept', async () => {
     inspected.parameters.map((parameter) => [parameter.name, parameter.type, parameter.connectionType ?? null]),
     [
       ['webhookSecret', 'string', null],
-      ['defaultModel', 'string', null],
-      ['organization', 'string', null],
     ],
   );
   assert.deepEqual(
     inspected.parameters.map((parameter) => parameter.secret),
-    [true, false, false],
+    [true],
+  );
+  /* The owner and the model are the connection's own, since 3.0.0. */
+  assert.deepEqual(
+    inspected.connectionTypes[0].fields.map((field) => field.name),
+    ['organization', 'defaultModel'],
   );
   assert.deepEqual(
     inspected.parameters.map((parameter) => parameter.required),
-    [false, false, false],
+    [false],
   );
 
   assert.deepEqual(inspected.permissions, ['TEXT_ENCODING']);
@@ -784,7 +787,18 @@ test('every github api function takes its connection as an argument, and the plu
  * them since 2.0.0 - `github` first, and buildStatus's `githubClassic` last.
  */
 function viaConnection(plugin) {
-  const held = plugin.settings ?? {};
+  /*
+   * A test names `organization` and `defaultModel` beside the connection for
+   * brevity; since 3.0.0 they are the connection's fields, so they are moved
+   * onto it here, exactly where the server would hand them over.
+   */
+  const given = plugin.settings ?? {};
+  const fields = Object.fromEntries(
+    [['organization', given.organization], ['defaultModel', given.defaultModel]].filter(([, value]) => value !== undefined),
+  );
+  const onto = (connection) =>
+    connection && Object.keys(fields).length > 0 ? Object.freeze({ ...connection, fields: Object.freeze({ ...(connection.fields ?? {}), ...fields }) }) : connection;
+  const held = { ...given, github: onto(given.github) };
   return plugin.functions().map((declared) => {
     const names = (declared.params ?? []).map((param) => param.name);
     if (names[0] !== 'github') return declared;
@@ -816,6 +830,30 @@ const githubConnection = (url, token) =>
     secret: token,
     headers: Object.freeze({ Authorization: 'Bearer ' + token }),
   });
+
+test('github reads its owner from the connection, not from a plugin setting', async () => {
+  const url = new URL(`../../plugins/github/github.js`, import.meta.url);
+  const { default: Github } = await import(url.href);
+  const plugin = Object.create(Github.prototype);
+  /* A 2.x installation's leftover setting, beside a connection that names its own organization. */
+  Object.defineProperty(plugin, 'settings', { value: Object.freeze({ organization: 'stale' }) });
+  const listRepos = plugin.functions().find((one) => one.name === 'listRepos');
+  const asked = [];
+  const door = globalThis.orknux.http.request;
+  try {
+    globalThis.orknux.http.request = (what) => {
+      asked.push(what.url);
+      return { status: 200, headers: {}, body: '[]', json: [] };
+    };
+    listRepos.run(Object.freeze({ ...githubConnection('https://api.github.com', 'ghp_x'), fields: Object.freeze({ organization: 'acme' }) }), '', 5);
+    listRepos.run(githubConnection('https://api.github.com', 'ghp_x'), '', 5);
+  } finally {
+    globalThis.orknux.http.request = door;
+  }
+  assert.match(asked[0], /\/orgs\/acme\/repos|\/users\/acme\/repos/);
+  /* Without the field there is no owner at all: the setting is not read. */
+  assert.ok(asked.slice(1).every((one) => !one.includes('stale')), JSON.stringify(asked));
+});
 
 test('github asks the connection it is pointed at, and nothing else', async () => {
   const url = new URL(`../../plugins/github/github.js`, import.meta.url);

@@ -79,6 +79,18 @@ export interface OrknuxConnectionHandle<
    * plugin's own kind.
    */
   readonly headers?: Readonly<Record<string, string>>;
+  /** The values of the fields its kind declares, by name; only on a host of the plugin's own kind. */
+  readonly fields?: Readonly<Record<string, string>>;
+}
+
+/** One value a plugin's kind of connection asks for, drawn as a box on the connection form. */
+export interface DeclaredConnectionField {
+  /** An identifier: what the value is handed over under, in `connection.fields`. */
+  name: string;
+  label: string;
+  description?: string;
+  /** What the box shows before anything is typed. */
+  placeholder?: string;
 }
 
 /** How a connection authenticates. `AuthType` in orknux-server. */
@@ -122,6 +134,14 @@ export interface OrknuxConnectionTypeDeclaration {
    * "what goes in this box" is actually asked.
    */
   guide?: string;
+  /**
+   * Plain values a connection of this kind holds beside its address and
+   * credential - a default organization - drawn as boxes on the connection
+   * form, at most 8, and handed over with the connection as
+   * `connection.fields[name]` (absent where left empty). Not for secrets: a
+   * secret is the connection's credential.
+   */
+  fields?: DeclaredConnectionField[];
   /**
    * Whether a connection of this kind really is one, asked when somebody tests
    * it.

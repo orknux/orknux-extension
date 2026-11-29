@@ -86,6 +86,8 @@ declare class OrknuxConnection<T extends ConnectionType> {
   readonly secret?: string;
   /** Every header to send, the credential's Authorization among them. */
   readonly headers?: Readonly<Record<string, string>>;
+  /** The values of the fields its kind declares, by name; only on a host of the plugin's own kind. */
+  readonly fields?: Readonly<Record<string, string>>;
 }
 
 /** A Slack connection, which is what the Slack helpers take. */
@@ -1336,6 +1338,12 @@ interface OrknuxConnectionType {
   defaultUrl?: string;
   /** The setup page on the connection form for this kind, as markdown; at most 4000 characters. */
   guide?: string;
+  /**
+   * Plain values a connection of this kind holds beside its address and
+   * credential, drawn as boxes on its form - at most 8 - and handed over as
+   * `connection.fields[name]`. Not for secrets: a secret is the credential.
+   */
+  fields?: { name: string; label: string; description?: string; placeholder?: string }[];
   /**
    * Whether a connection of this kind really is one, asked when somebody tests
    * it. Handed the connection as a function's parameter of this kind receives

@@ -181,6 +181,12 @@ export const MAX_CONNECTION_TYPES = 20;
 export const MAX_CONNECTION_GUIDE_CHARS = 4000;
 
 /**
+ * Plain-value fields one connection type may declare. `MAX_CONNECTION_FIELDS`
+ * in `PluginDeclarations`. A handful of boxes, not a second form.
+ */
+export const MAX_CONNECTION_FIELDS = 8;
+
+/**
  * Workflow actions a plugin may declare. Every one is a row in the editor's
  * action picker for every workspace, and a plugin offering more than this is a
  * menu rather than a plugin. `MAX_ACTIONS` in `PluginRunner`.

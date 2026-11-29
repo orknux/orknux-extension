@@ -59,8 +59,8 @@ about which token these accept.
 
 | Function | Answers |
 |---|---|
-| `createAgentTask(owner, repo, prompt, baseRef = "", model = "")` | Starts a task: the agent works the prompt on its own branch and opens a draft pull request. `model` picks who works it; empty uses `defaultModel`, or GitHub's own choice. Answers `id`, `state`, `url`, `created`. |
-| `listAgentModels()` | The models Copilot offers the token's plan - `id`, `name`, `vendor`, `preview` - and the configured `defaultModel`. Read from `api.githubcopilot.com/models`, which the installation's proxy rules must allow. |
+| `createAgentTask(owner, repo, prompt, baseRef = "", model = "")` | Starts a task: the agent works the prompt on its own branch and opens a draft pull request. `model` picks who works it; empty uses the connection's Default agent model, or GitHub's own choice. Answers `id`, `state`, `url`, `created`. |
+| `listAgentModels()` | The models Copilot offers the token's plan - `id`, `name`, `vendor`, `preview` - and the connection's Default agent model, as `defaultModel`. Read from `api.githubcopilot.com/models`, which the installation's proxy rules must allow. |
 | `agentTask(owner, repo, taskId)` | The task as GitHub sees it now — `state` (`queued`, `in_progress`, `completed`, `failed`, `waiting_for_user`, …), its pull request, and its **sessions**, whose ids the next function takes. |
 | `agentTaskLogs(sessionId)` | The log text of one session: the agent's own account of what it read, decided and changed. |
 | `messageAgentTask(owner, repo, pullNumber, message)` | Steers a running or finished task — different approach, more work, a fix. Done the way GitHub does it: a comment mentioning `@copilot` on the task's pull request. |
@@ -108,7 +108,7 @@ Every repository function takes the same pair, and accepts all of these:
 ```
 openPull(github, 'acme', 'web', 42)     // owner and repo
 openPull(github, '', 'acme/web', 42)    // the whole thing in one, which is how people say it
-openPull(github, '', 'web', 42)         // owner from the `organization` parameter
+openPull(github, '', 'web', 42)         // owner from the connection's Organization
 ```
 
 That is deliberate. A model asked about "the web repo" writes `acme/web`
@@ -124,12 +124,10 @@ searches the org's work rather than all of GitHub.
 
 | Name | |
 |---|---|
-| `webhookSecret` | The secret GitHub signs deliveries with. **Secret**, so a typed-in value is refused — a workspace variable is the only answer it takes. Only `verify` uses it. |
-| `defaultModel` | The model an agent task uses when the call names none, as `listAgentModels` spells it. Optional; empty lets GitHub choose. |
-| `organization` | The owner to fall back to, as above. Optional. |
+| `webhookSecret` | The secret GitHub signs deliveries with. **Secret**, so a typed-in value is refused — a workspace variable is the only answer it takes. Only `verify` uses it, so a workspace that never points a webhook trigger at GitHub leaves it empty. |
 
-All of them are optional: a workspace that only wants the webhook half sets
-`webhookSecret` and nothing else. **No connection is set here.**
+That is the only one. **No connection, organization or model is set here**:
+they are the GitHub connection's.
 
 ### The GitHub connection
 
@@ -145,7 +143,17 @@ Enterprise Server side by side, and a call says which.
 2. Authenticate with a **Bearer token**: a fine-grained personal access token,
    or a GitHub App user token — see *Token access* below for what it needs.
    The connection's check signs in and says whose token it is.
-3. Grant it to the agents that should use it, under their **Connections**.
+3. Optionally fill in its two fields: **Organization**, the owner to fall back
+   to as above, and **Default agent model**, the model an agent task uses when
+   the call names none, as `listAgentModels` spells it (empty lets GitHub
+   choose). Each connection has its own, so github.com and an Enterprise
+   Server fall back to different organizations.
+4. Grant it to the agents that should use it, under their **Connections**.
+
+**From 2.x:** 3.0.0 drops the `organization` and `defaultModel` parameters.
+Type them into the GitHub connection's **Organization** and **Default agent
+model** fields instead; a value left in the old parameters is no longer read.
+This needs an Orknux server that draws a connection type's fields.
 
 **From 1.x:** 2.0.0 drops the `github` and `githubClassic` parameters, and the
 `token`, `classicToken` and `apiUrl` ones before them. Grant the GitHub

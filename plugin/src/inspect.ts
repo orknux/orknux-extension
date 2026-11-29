@@ -422,7 +422,24 @@ function readConnectionType(declared: Record<string, unknown>): DeclaredConnecti
     defaultUrl: text(declared, 'defaultUrl') ?? null,
     guide: text(declared, 'guide') ?? null,
     checks: typeof declared['check'] === 'function',
+    fields: readConnectionFields(declared, name),
   };
+}
+
+/** A connection type's fields, read as the loader reads them: each with a name and a label. */
+function readConnectionFields(declared: Record<string, unknown>, kind: string): DeclaredConnectionType['fields'] {
+  const fields = declared['fields'];
+  if (fields === undefined || fields === null) return null;
+  if (!Array.isArray(fields)) refuse(`the connection type ${kind} has fields that are not an array`);
+  return (fields as unknown[]).map((one) => {
+    const field = (one ?? {}) as Record<string, unknown>;
+    return {
+      name: text(field, 'name') ?? refuse(`a field of the connection type ${kind} has no name`),
+      label: text(field, 'label') ?? refuse(`a field of the connection type ${kind} has no label`),
+      description: text(field, 'description') ?? null,
+      placeholder: text(field, 'placeholder') ?? null,
+    };
+  });
 }
 
 function readAction(declared: Record<string, unknown>): DeclaredAction {

@@ -63,6 +63,8 @@
  * `organization` is the owner every function falls back to when a call does not
  * name one — so "search the backlog" does not need the org spelled into every
  * query — and search queries that do not say where to look are scoped to it.
+ * It and `defaultModel` are fields of the GitHub connection since 3.0.0, not
+ * plugin settings: each GitHub a workspace holds falls back to its own.
  * A GitHub Enterprise Server is a connection whose address is its API root,
  * `https://ghes.example.com/api/v3`, instead of api.github.com.
  *
@@ -72,8 +74,10 @@
  * `token`, `classicToken` - and 1.13.0 made them a `github` connection, still
  * chosen once on the plugin's page. 2.0.0 takes that away too: the connection is
  * an argument of each call, as the Prometheus and Kafka plugins take theirs, so
- * an agent uses the GitHub connection it was granted and nothing has to be set
- * on the Plugins page at all. A connection is where a workspace already keeps
+ * an agent uses the GitHub connection it was granted. 3.0.0 moved the last two
+ * settings that were about GitHub, `organization` and `defaultModel`, onto the
+ * connection too; what is left on the Plugins page is the webhook's secret,
+ * which belongs to a repository's webhook rather than to any connection. A connection is where a workspace already keeps
  * hosts - encrypted, checked, one row per host - so github.com and an
  * Enterprise Server sit side by side and a call says which.
  *
@@ -194,7 +198,16 @@ const CLASSIC = {
 
 /** The plugin's own settings, with the connections this call was handed. */
 function through(settings, github, githubClassic) {
-  return { ...settings, github, githubClassic: githubClassic ?? null };
+  // The owner and the model are the connection's since 3.0.0, so github.com and an
+  // Enterprise Server each fall back to their own organization.
+  const fields = github?.fields ?? {};
+  return {
+    webhookSecret: settings?.webhookSecret,
+    github,
+    githubClassic: githubClassic ?? null,
+    organization: fields.organization ?? null,
+    defaultModel: fields.defaultModel ?? null,
+  };
 }
 
 const GUIDE = `Reaching GitHub's API takes a token, and this connection keeps it encrypted.
@@ -243,22 +256,6 @@ export default class Github extends OrknuxPlugin {
         // what it keeps.
         secret: true,
       }),
-      new OrknuxParameter({
-        name: 'defaultModel',
-        description:
-          'The model a Copilot agent task is worked by when the call names none - claude-sonnet-4.6, ' +
-          'gpt-5.4 - as listAgentModels spells it. Left empty, GitHub chooses.',
-        type: 'string',
-        required: false,
-      }),
-      new OrknuxParameter({
-        name: 'organization',
-        description:
-          'The owner every function falls back to when a call does not name one, ' +
-          'and the org unqualified searches are scoped to.',
-        type: 'string',
-        required: false,
-      }),
     ];
   }
 
@@ -277,6 +274,25 @@ export default class Github extends OrknuxPlugin {
         urlPlaceholder: 'https://api.github.com',
         defaultUrl: 'https://api.github.com',
         guide: GUIDE,
+        // Per connection rather than per plugin, so each GitHub a workspace holds has its own.
+        fields: [
+          {
+            name: 'organization',
+            label: 'Organization',
+            description:
+              'The owner every function falls back to when a call does not name one, ' +
+              'and the org unqualified searches are scoped to. Optional.',
+            placeholder: 'acme',
+          },
+          {
+            name: 'defaultModel',
+            label: 'Default agent model',
+            description:
+              'The model a Copilot agent task is worked by when the call names none, as listAgentModels ' +
+              'spells it. Optional: left empty, GitHub chooses.',
+            placeholder: 'claude-sonnet-4.6',
+          },
+        ],
         check: (connection) => {
           const answered = call({ github: connection }, { path: '/user' });
           if (answered.status === 401) {

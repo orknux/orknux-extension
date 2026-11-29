@@ -9,6 +9,7 @@ import {
   MAX_ACTIONS,
   MAX_ACTION_PARAMETERS,
   MAX_CONNECTION_GUIDE_CHARS,
+  MAX_CONNECTION_FIELDS,
   MAX_CONNECTION_TYPES,
   MAX_FUNCTIONS,
   MAX_LIBRARIES,
@@ -153,6 +154,8 @@ export interface DeclaredConnectionType {
   guide?: string | null;
   /** Whether it offered a `check`, as inspected; a function does not cross. */
   checks?: boolean;
+  /** Plain values a connection of this kind holds beside its address and credential. */
+  fields?: { name: string; label: string; description?: string | null; placeholder?: string | null }[] | null;
   /** The `check` itself, where a declaration is handed over as written rather than inspected. */
   check?: unknown;
 }
@@ -330,6 +333,27 @@ export function validateConnectionTypes(declared: DeclaredConnectionType[]): Pro
     }
     if (kind.check !== undefined && typeof kind.check !== 'function') {
       refuse(`the connection type ${name} has a check that is not a function`);
+    }
+    const fields = kind.fields ?? [];
+    if (!Array.isArray(fields)) {
+      refuse(`the connection type ${name} has fields that are not an array`);
+      continue;
+    }
+    if (fields.length > MAX_CONNECTION_FIELDS) {
+      refuse(`the connection type ${name} declares more than ${MAX_CONNECTION_FIELDS} fields`);
+    }
+    const fieldNames = new Set<string>();
+    for (const field of fields) {
+      const fieldName = typeof field?.name === 'string' ? field.name.trim() : '';
+      if (!IDENTIFIER.test(fieldName) || fieldName.length > 64) {
+        refuse(`"${String(field?.name)}" is not a usable field name on the connection type ${name}`);
+        continue;
+      }
+      if (fieldNames.has(fieldName)) refuse(`the connection type ${name} declares the field ${fieldName} more than once`);
+      fieldNames.add(fieldName);
+      if (typeof field.label !== 'string' || field.label.trim() === '') {
+        refuse(`a field of the connection type ${name} has no label`);
+      }
     }
   }
   return problems;
