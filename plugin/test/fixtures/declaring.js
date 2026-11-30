@@ -62,6 +62,7 @@ export default class Declaring extends OrknuxPlugin {
         defaultUrl: 'https://server.example.com',
         guide: '  # Setting one up\n\nPoint it at the server.  ',
         fields: [{ name: 'tenant', label: 'Tenant', description: 'Whose data.', placeholder: 'acme' }],
+        clientCertificate: true,
         check: () => ({ ok: true, message: 'It is a server' }),
       },
     ];

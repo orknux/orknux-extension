@@ -154,6 +154,8 @@ export interface DeclaredConnectionType {
   guide?: string | null;
   /** Whether it offered a `check`, as inspected; a function does not cross. */
   checks?: boolean;
+  /** Whether a connection of this kind may show a client certificate (mutual TLS). */
+  clientCertificate?: boolean;
   /** Plain values a connection of this kind holds beside its address and credential. */
   fields?: { name: string; label: string; description?: string | null; placeholder?: string | null }[] | null;
   /** The `check` itself, where a declaration is handed over as written rather than inspected. */

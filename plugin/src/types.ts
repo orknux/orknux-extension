@@ -157,6 +157,15 @@ export interface OrknuxConnectionTypeDeclaration {
    * failed check, its message the reason.
    */
   check?: (connection: OrknuxConnectionHandle) => OrknuxConnectionCheck;
+  /**
+   * Whether a connection of this kind may show a client certificate of its
+   * own - mutual TLS, for a far end that asks the client who it is. The form
+   * then offers a certificate and its private key, and the server shows them
+   * in the handshakes it makes for this kind. Only where the server makes
+   * those handshakes itself: a Kafka cluster, read through `orknux.kafka`.
+   * A server that predates it ignores it, and offers neither.
+   */
+  clientCertificate?: boolean;
 }
 
 /** What a connection type's `check` answers: whether it is the host it claims, and a line saying so. */

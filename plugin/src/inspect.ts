@@ -422,6 +422,7 @@ function readConnectionType(declared: Record<string, unknown>): DeclaredConnecti
     defaultUrl: text(declared, 'defaultUrl') ?? null,
     guide: text(declared, 'guide') ?? null,
     checks: typeof declared['check'] === 'function',
+    clientCertificate: declared['clientCertificate'] === true,
     fields: readConnectionFields(declared, name),
   };
 }

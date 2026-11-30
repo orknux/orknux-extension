@@ -111,6 +111,7 @@ test('every optional field a plugin may declare survives being inspected', async
       /* Trimmed, as the loader keeps it; a check crosses as the fact that there is one. */
       guide: '# Setting one up\n\nPoint it at the server.',
       checks: true,
+      clientCertificate: true,
       fields: [{ name: 'tenant', label: 'Tenant', description: 'Whose data.', placeholder: 'acme' }],
     },
   ]);
