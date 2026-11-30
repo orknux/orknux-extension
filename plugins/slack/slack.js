@@ -218,19 +218,31 @@ function readSlack(settings, method, args) {
 /**
  * A short name for something read out of Slack, derived from the thing itself.
  *
- * Content rather than a counter or a clock: reading the same attachment twice
+ * The file's own id where Slack gave one: reading the same attachment twice
  * lands on the same key and simply overwrites itself, and nothing here has to
  * ask what time it is or keep a number between calls.
  *
- * FNV-1a because it is four lines and this is a name, not a checksum.
+ * It used to hash the whole value, a character at a time, in the sandbox - and
+ * an 8.9 MB PDF is 11.9 million characters of base64, which ran the plugin out
+ * of its ten million statements in six seconds, every time, whatever the
+ * timeout. Without an id it hashes the length and at most the first 64 KB, so
+ * the cost no longer grows with the file. FNV-1a because it is four lines and
+ * this is a name, not a checksum.
  */
-function keyFor(text) {
-  let hash = 0x811c9dc5;
-  for (let at = 0; at < text.length; at += 1) {
+const KEY_SAMPLE = 65536;
+
+function keyFor(described, text) {
+  const id = at(described, 'id');
+  if (typeof id === 'string' && /^[A-Za-z0-9]+$/.test(id)) {
+    return `slack.${id}`;
+  }
+  let hash = 0x811c9dc5 ^ text.length;
+  const sampled = Math.min(text.length, KEY_SAMPLE);
+  for (let at = 0; at < sampled; at += 1) {
     hash ^= text.charCodeAt(at);
     hash = Math.imul(hash, 0x01000193) >>> 0;
   }
-  return `slack.${hash.toString(36)}`;
+  return `slack.${(hash >>> 0).toString(36)}`;
 }
 
 /**
@@ -243,7 +255,7 @@ function keyFor(text) {
  */
 function attachmentRead(described, mimetype, size, content, base64) {
   const held = typeof content === 'string' ? content : base64;
-  const key = keyFor(held);
+  const key = keyFor(described, held);
   // What it is, said with it: an older server takes the value and ignores the rest.
   const kept = orknux.session.store.put(key, held, {
     contentType: typeof mimetype === 'string' && mimetype.length > 0 ? mimetype : null,
@@ -4102,7 +4114,7 @@ it notifies nobody else.`,
         description:
           'Reads one attachment by the file id listAttachments answers. A text file - a CSV, a log, ' +
           'JSON, source - comes back as content; a binary one - a PDF, an image - as base64 bytes, up ' +
-          'to 5 MB. Answers the file\'s name, mimetype, size, and exactly one of content or base64, ' +
+          'to the installation\'s plugin download limit (5 MB unless an administrator raised it). Answers the file\'s name, mimetype, size, and exactly one of content or base64, ' +
           'the other null - and a short key what was read is kept under for this session. Hand ' +
           'that key straight on rather than copying the content out: uploadBinary takes it as ' +
           'contentKey, which is the only thing it takes, and upload takes it the same way for ' +
