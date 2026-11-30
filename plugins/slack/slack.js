@@ -261,6 +261,19 @@ function attachmentRead(described, mimetype, size, content, base64) {
     contentType: typeof mimetype === 'string' && mimetype.length > 0 ? mimetype : null,
     binary: typeof content !== 'string',
   });
+  /*
+   * Inside a session a refused put is said as itself. Falling through to the
+   * bytes in the answer instead turned "the store keeps at most 8 MB" into
+   * "returned 11870631 characters of JSON, more than the 4194304 it is
+   * allowed" - the answer's own cap, which nobody can raise and which said
+   * nothing about the setting that could.
+   */
+  if (kept.error !== undefined && !/no session store here/.test(String(kept.error))) {
+    throw new Error(
+      `read the file, but could not keep it in this session: ${kept.error}. ` +
+        'An administrator can raise Session Value Size under Admin -> Settings.',
+    );
+  }
 
   return {
     name: at(described, 'name'),
