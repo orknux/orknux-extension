@@ -2343,11 +2343,11 @@ test('the jira plugin declares what the server would accept', async () => {
   assert.deepEqual(inspected.capabilities, ['NETWORK_REQUEST']);
   assert.deepEqual(
     inspected.functions.map((declared) => declared.name),
-    ['search', 'openIssue', 'comment', 'attach', 'transition', 'form', 'createIssue', 'updateIssue', 'link', 'rank', 'groupMembers', 'userInfo', 'timeLogged', 'isMentioned'],
+    ['search', 'openIssue', 'comment', 'attach', 'transition', 'assign', 'form', 'createIssue', 'updateIssue', 'link', 'rank', 'groupMembers', 'userInfo', 'timeLogged', 'isMentioned'],
   );
   assert.deepEqual(
     inspected.tools.map((declared) => declared.name),
-    ['search', 'openIssue', 'comment', 'attach', 'attachBase64', 'transition', 'form', 'createIssue', 'updateIssue', 'link', 'rank', 'groupMembers', 'userInfo', 'timeLogged'],
+    ['search', 'openIssue', 'comment', 'attach', 'attachBase64', 'transition', 'assign', 'form', 'createIssue', 'updateIssue', 'link', 'rank', 'groupMembers', 'userInfo', 'timeLogged'],
   );
   /* The project's own fields ride in a map, optional and empty by default, last. */
   const create = inspected.functions.find((declared) => declared.name === 'createIssue');
@@ -2361,7 +2361,7 @@ test('the jira plugin declares what the server would accept', async () => {
    */
   assert.deepEqual(
     inspected.objects.map((shape) => shape.name),
-    ['Search', 'Comment', 'Attached', 'Moved', 'Raised', 'Link', 'Worklog', 'LoggedDay', 'TimeLogged', 'Person', 'UserInfo', 'Members', 'Linked', 'Ranked', 'Updated', 'Field', 'Form', 'Issue'],
+    ['Search', 'Comment', 'Attached', 'Moved', 'Assigned', 'Raised', 'Link', 'Worklog', 'LoggedDay', 'TimeLogged', 'Person', 'UserInfo', 'Members', 'Linked', 'Ranked', 'Updated', 'Field', 'Form', 'Issue'],
   );
   const issue = inspected.objects.find((shape) => shape.name === 'Issue');
   assert.equal(issue.properties.length, 14);
@@ -2383,12 +2383,12 @@ test('the jira plugin declares what the server would accept', async () => {
 
   assert.deepEqual(
     inspected.functions.map((one) => one.returnType),
-    ['Search', 'Issue', 'Comment', 'Attached', 'Moved', 'Form', 'Raised', 'Updated', 'Linked', 'Ranked', 'Members', 'UserInfo', 'TimeLogged', 'boolean'],
+    ['Search', 'Issue', 'Comment', 'Attached', 'Moved', 'Assigned', 'Form', 'Raised', 'Updated', 'Linked', 'Ranked', 'Members', 'UserInfo', 'TimeLogged', 'boolean'],
   );
   /* A proxy carries its function's own return, so the tools agree by construction. */
   assert.deepEqual(
     inspected.tools.map((one) => one.returnType),
-    ['Search', 'Issue', 'Comment', 'Attached', 'Attached', 'Moved', 'Form', 'Raised', 'Updated', 'Linked', 'Ranked', 'Members', 'UserInfo', 'TimeLogged'],
+    ['Search', 'Issue', 'Comment', 'Attached', 'Attached', 'Moved', 'Assigned', 'Form', 'Raised', 'Updated', 'Linked', 'Ranked', 'Members', 'UserInfo', 'TimeLogged'],
   );
   /* `Search` holds the same shape `openIssue` answers, rather than a second one. */
   const search = inspected.objects.find((shape) => shape.name === 'Search');
@@ -5929,4 +5929,40 @@ test('kafka asks the server door the question each call is, and says its refusal
   assert.throws(() => call('cluster').run(null), /no Kafka connection was given/);
   assert.throws(() => call('describeTopic').run(production, '  '), /which topic\?/);
   assert.throws(() => call('describeGroup').run(production, ''), /which consumer group\?/);
+});
+
+test('jira assign gives an issue to whoever the token is, by the id each deployment takes', async () => {
+  const url = new URL(`../../plugins/jira/jira.js`, import.meta.url);
+  const { default: Jira } = await import(url.href);
+  const asked = [];
+  const door = globalThis.orknux.http.request;
+  globalThis.orknux.http.request = (what) => {
+    asked.push(what);
+    if (what.url.endsWith('/rest/api/2/myself')) {
+      return { status: 200, headers: {}, json: { accountId: 'acc-7', name: 'mszymanski', displayName: 'Michał' } };
+    }
+    return { status: 204, headers: {}, json: null };
+  };
+  try {
+    for (const [jira, wanted] of [[cloudJira, { accountId: 'acc-7' }], [serverJira, { name: 'mszymanski' }]]) {
+      const plugin = Object.create(Jira.prototype);
+      Object.defineProperty(plugin, 'settings', { value: Object.freeze({ jira }) });
+      const assign = plugin.functions().find((one) => one.name === 'assign');
+      asked.length = 0;
+
+      assert.deepEqual(assign.run('OKO-12', 'me'), { key: 'OKO-12', assignee: 'Michał', url: `${jira.url}/browse/OKO-12` });
+      const put = asked.at(-1);
+      assert.equal(put.method, 'PUT');
+      assert.equal(put.url, `${jira.url}/rest/api/2/issue/OKO-12/assignee`);
+      assert.deepEqual(put.body, wanted);
+
+      /* Left out, it is still yourself. */
+      assert.equal(assign.run('OKO-12').assignee, 'Michał');
+      assert.equal(assign.run('OKO-12', 'none').assignee, null);
+      assert.deepEqual(asked.at(-1).body, jira === cloudJira ? { accountId: null } : { name: null });
+      assert.throws(() => assign.run(' ', 'me'), /there is no issue key to assign/);
+    }
+  } finally {
+    globalThis.orknux.http.request = door;
+  }
 });

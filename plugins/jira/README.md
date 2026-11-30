@@ -16,6 +16,7 @@ behalf under `NETWORK_REQUEST` — the plugin never holds the token.
 | `comment(key, text)` | A comment, in Jira wiki markup - not markdown, which arrives with its punctuation showing. |
 | `attach(key, filename, base64 = "", contentKey = "")` | A file onto an issue - a rendered diagram, a PDF. An agent's tool, `jira_attach`, takes only a `contentKey`: the one the tool that made the bytes answered, or, over MCP, the one uploading a file's bytes to the server's files address answers. That is the way to prefer. `jira_attachBase64` takes the content as base64, for a caller with no way to upload it. |
 | `transition(key, to)` | Moves an issue — what dragging its card to another column does. |
+| `assign(key, user?)` | Assigns an issue — to yourself when no user is given, or `"none"` to unassign it. |
 | `form(project, type)` | What a new issue of that type in that project has to say: every field by name, which are required, and the values each choice takes. |
 | `createIssue(project, type, summary, description, fields = {})` | Raises a new one. `fields` is whatever else the project asks for, keyed by name as `form` lists it. |
 | `updateIssue(key, fields)` | Sets fields on an existing issue — the same map, resolved against that issue's own edit form. |

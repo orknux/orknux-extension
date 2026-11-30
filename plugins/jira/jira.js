@@ -864,6 +864,16 @@ export default class Jira extends OrknuxPlugin {
       }),
 
       new OrknuxObject({
+        name: 'Assigned',
+        description: 'Who an issue is assigned to now.',
+        properties: [
+          { name: 'key', kind: 'string', description: 'The issue that was assigned.' },
+          { name: 'assignee', kind: 'string', description: 'Who has it now, by display name where Jira says it, or null where nobody does.' },
+          { name: 'url', kind: 'string', description: 'The link for a person to open.' },
+        ],
+      }),
+
+      new OrknuxObject({
         name: 'Raised',
         description: 'An issue that was just created.',
         properties: [
@@ -1665,6 +1675,7 @@ in use, its entries appear here too, but its approval state does not.`,
           ),
       }),
       new OrknuxFunctionTool({ function: 'transition' }),
+      new OrknuxFunctionTool({ function: 'assign' }),
       new OrknuxFunctionTool({ function: 'form' }),
       new OrknuxFunctionTool({ function: 'createIssue' }),
       new OrknuxFunctionTool({ function: 'updateIssue' }),
@@ -1863,6 +1874,53 @@ in use, its entries appear here too, but its approval state does not.`,
             status: at(at(found, 'to'), 'name') ?? at(found, 'name'),
             url: `${root(this.settings)}/browse/${named}`,
           };
+        },
+      }),
+
+      new OrknuxFunction({
+        name: 'assign',
+        description:
+          'Assigns an issue - to yourself unless told otherwise, which is what "take it" or "assign ' +
+          'it to me" means. Pass the key (PROJ-123), and user only to give it to somebody else: a ' +
+          'display name, username or email, matched the way the site\'s own picker matches them, or ' +
+          '"none" to leave it unassigned. Answers who has it now.',
+        params: [
+          { name: 'key', type: 'string' },
+          { name: 'user', type: 'string', required: false, default: 'me' },
+        ],
+        returnType: 'Assigned',
+        run: (key, user) => {
+          const named = typeof key === 'string' ? key.trim() : '';
+          if (named.length === 0) {
+            throw new Error('there is no issue key to assign');
+          }
+          const said = typeof user === 'string' && user.trim().length > 0 ? user.trim() : 'me';
+          const cloud = isCloud(this.settings);
+
+          /*
+           * Yourself is whoever the connection's token is, asked of Jira, and
+           * kept whole so the answer can say the name rather than an id.
+           */
+          let assignee;
+          let shown;
+          if (/^(none|nobody|unassigned)$/i.test(said)) {
+            assignee = cloud ? { accountId: null } : { name: null };
+            shown = null;
+          } else if (/^(me|myself|self)$/i.test(said)) {
+            const me = call(this.settings, { path: '/rest/api/2/myself' });
+            assignee = userNamed(this.settings, me);
+            shown = at(me, 'displayName') ?? at(me, 'name') ?? at(me, 'accountId');
+          } else {
+            assignee = userOf(this.settings, said);
+            shown = said;
+          }
+
+          call(this.settings, {
+            method: 'PUT',
+            path: `/rest/api/2/issue/${encodeURIComponent(named)}/assignee`,
+            body: assignee,
+          });
+          return { key: named, assignee: shown, url: `${root(this.settings)}/browse/${named}` };
         },
       }),
 
