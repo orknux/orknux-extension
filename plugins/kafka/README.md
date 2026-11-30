@@ -17,6 +17,13 @@ It brings a connection kind of its own, **Kafka**. Add one per cluster:
   `user:password` for SASL. A login is reached over `SASL_SSL` with `PLAIN`
   unless the URL says otherwise: `SASL_PLAINTEXT://…`, `SSL://…`, or
   `?mechanism=SCRAM-SHA-256` / `SCRAM-SHA-512` after the brokers.
+- **Client certificate** and **Client private key** - only for a cluster that
+  asks clients for a certificate (mutual TLS: MSK with TLS authentication,
+  Aiven, Strimzi's `tls`), both as PEM, with **Key passphrase** for a key
+  that has one. A certificate and no login is `SSL`;
+  both is `SASL_SSL`. Needs Orknux 1.4.9 or later.
+- A broker certified by an internal authority needs that authority trusted
+  under Admin → Networking.
 
 Every call takes the connection to ask as its first argument, `kafka`, so
 production and staging are two connections in one workspace and each call says

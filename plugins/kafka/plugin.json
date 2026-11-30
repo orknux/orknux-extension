@@ -10,7 +10,7 @@
     "observability"
   ],
   "summary": "Read a Kafka cluster's topics, partitions and consumer lag.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "icon": "icon.svg",
   "descriptionPath": "README.md"
 }

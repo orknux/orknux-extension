@@ -21,7 +21,9 @@ function cluster(connection) {
     throw new Error('no Kafka connection was given, and every Kafka call needs one');
   }
   const id = typeof connection === 'object' ? connection.id : connection;
-  if (id === undefined || id === null || String(id).length === 0) {
+  // A connection still being added has no id yet; its test hands it over as a draft the server holds.
+  const draft = typeof connection === 'object' && typeof connection.draft === 'string';
+  if (!draft && (id === undefined || id === null || String(id).length === 0)) {
     throw new Error('the kafka argument is not a connection - pass a Kafka connection');
   }
   return connection;
@@ -63,6 +65,15 @@ several separated by commas - \`kafka-1:9092,kafka-2:9092\`.
 - \`SSL://kafka-1:9093\` - TLS without a login
 - \`SASL_SSL://kafka-1:9093?mechanism=SCRAM-SHA-512\` - SCRAM rather than PLAIN
 
+**A client certificate.** A cluster that asks clients for a certificate -
+mutual TLS, as MSK with TLS authentication, Aiven or Strimzi's \`tls\`
+authentication do - takes one under **Client certificate**, with its key under
+**Client private key**, both as PEM - and a key under a passphrase, that
+passphrase under **Key passphrase**. Each can instead be read from a
+workspace secret. With a certificate and no login the
+connection is \`SSL\`; with both it is \`SASL_SSL\`. A broker certified by an
+internal authority also needs that authority added under Admin → Networking.
+
 The login needs only to describe: \`Describe\` on the cluster, topics and
 groups, and \`DescribeConfigs\` on topics for their settings. Nothing is read
 from a topic and nothing is changed.
@@ -89,6 +100,8 @@ export default class Kafka extends OrknuxPlugin {
         description: 'A Kafka cluster, by its bootstrap brokers - Apache Kafka, Redpanda, Confluent, MSK.',
         urlPlaceholder: 'kafka-1:9092,kafka-2:9092',
         guide: GUIDE,
+        /* A cluster may ask the client for a certificate of its own; the server shows it. */
+        clientCertificate: true,
         /* Testing a connection is asking the cluster who it is. */
         check: (connection) => {
           const said = ask(connection, 'cluster');
