@@ -1510,6 +1510,23 @@ export interface OrknuxHelpers {
       what: 'cluster' | 'topics' | 'topic' | 'groups' | 'group',
       args?: { name?: string; query?: string; limit?: number; internal?: boolean },
     ): Record<string, unknown> & { error?: string };
+
+    /**
+     * Writes records to a topic through a Kafka connection of the run's
+     * workspace, each acknowledged by every in-sync replica, and answers where
+     * each landed. A record is `{ value, key?, headers?, partition? }`, or a
+     * string as the value alone; an object value is sent as its JSON. At most
+     * 100 a call. Needs `KAFKA_PRODUCE`, which a server before 1.4.11 does not
+     * know; a refusal is `{ error }`, in words.
+     */
+    produce(
+      connection: { id: number | string } | number | string,
+      topic: string,
+      records:
+        | string
+        | { value: unknown; key?: string; headers?: Record<string, string>; partition?: number }
+        | Array<string | { value: unknown; key?: string; headers?: Record<string, string>; partition?: number }>,
+    ): { topic: string; written: number; records: Array<{ partition: number; offset: number; timestamp: number }> } & { error?: string };
   };
 
   /**

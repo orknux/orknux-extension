@@ -530,6 +530,12 @@ function ungrantedHelpers(): OrknuxHelpers {
       metadata: (): { error: string } => ({
         error: 'there is no Kafka here: only a call made inside the sandbox can read a cluster',
       }),
+      produce: (): { error: string } & { topic: string; written: number; records: [] } => ({
+        error: 'there is no Kafka here: only a call made inside the sandbox can write to a cluster',
+        topic: '',
+        written: 0,
+        records: [],
+      }),
     },
     log: {
       debug: say('debug'),

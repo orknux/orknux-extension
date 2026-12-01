@@ -312,4 +312,5 @@ export const CAPABILITIES = [
   'RENDER_PNG',
   'RENDER_PDF',
   'KAFKA_READ_METADATA',
+  'KAFKA_PRODUCE',
 ] as const;

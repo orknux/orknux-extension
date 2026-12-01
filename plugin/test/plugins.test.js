@@ -5867,10 +5867,10 @@ test('the kafka plugin declares what the server would accept', async () => {
   assert.deepEqual(validate(inspected), []);
   assert.deepEqual(inspected.connectionTypes.map((kind) => kind.name), ['kafka']);
   assert.deepEqual(inspected.parameters, []);
-  /* Metadata only: the one capability, and no request door - Kafka is not HTTP. */
+  /* Reading and writing as two grants, and no request door - Kafka is not HTTP. */
   assert.deepEqual(inspected.permissions, []);
-  assert.deepEqual(inspected.capabilities, ['KAFKA_READ_METADATA']);
-  const names = ['cluster', 'listTopics', 'describeTopic', 'listGroups', 'describeGroup'];
+  assert.deepEqual(inspected.capabilities, ['KAFKA_READ_METADATA', 'KAFKA_PRODUCE']);
+  const names = ['cluster', 'listTopics', 'describeTopic', 'listGroups', 'describeGroup', 'produce', 'produceBatch'];
   assert.deepEqual(inspected.functions.map((declared) => declared.name), names);
   assert.deepEqual(inspected.tools.map((declared) => declared.name), names);
   for (const declared of inspected.functions) {
@@ -5929,6 +5929,48 @@ test('kafka asks the server door the question each call is, and says its refusal
   assert.throws(() => call('cluster').run(null), /no Kafka connection was given/);
   assert.throws(() => call('describeTopic').run(production, '  '), /which topic\?/);
   assert.throws(() => call('describeGroup').run(production, ''), /which consumer group\?/);
+});
+
+test('kafka writes through the server door, one message or a batch, and says its refusals', async () => {
+  const url = new URL(`../../plugins/kafka/kafka.js`, import.meta.url);
+  const { default: Kafka } = await import(url.href);
+  const functions = Object.create(Kafka.prototype).functions();
+  const call = (name) => functions.find((one) => one.name === name);
+  const production = { id: 4, type: 'HTTP', pluginType: 'kafka/kafka', url: 'kafka-1:9092', authType: 'NONE', headers: {} };
+
+  const sent = [];
+  const door = globalThis.orknux.kafka;
+  let one;
+  let many;
+  try {
+    globalThis.orknux.kafka = {
+      metadata: () => ({}),
+      produce: (connection, topic, records) => {
+        sent.push({ connection: connection.id ?? connection, topic, records });
+        if (topic === 'locked') return { error: 'the login may not read that: Not authorized to access topics: [locked]' };
+        return { topic, written: records.length, records: records.map((_, offset) => ({ partition: 0, offset, timestamp: 1 })) };
+      },
+    };
+    one = call('produce').run(production, ' orders ', '{"id":1}', 'order-1', { source: 'orknux', n: 2 });
+    call('produce').run(production, 'orders', 'plain', '', {});
+    many = call('produceBatch').run(production, 'orders', [{ value: { id: 2 }, key: 'order-2', partition: 1 }, 'text alone']);
+    assert.throws(() => call('produce').run(production, 'locked', 'x'), /Not authorized to access topics/);
+    assert.throws(() => call('produce').run(production, '  ', 'x'), /which topic\?/);
+    assert.throws(() => call('produceBatch').run(production, 'orders', []), /nothing to write/);
+    assert.throws(() => call('produceBatch').run(production, 'orders', Array(101).fill('x')), /at most 100/);
+    globalThis.orknux.kafka = { metadata: () => ({}) };
+    assert.throws(() => call('produce').run(production, 'orders', 'x'), /needs Orknux 1\.4\.11 or later/);
+  } finally {
+    globalThis.orknux.kafka = door;
+  }
+
+  assert.deepEqual(one, { topic: 'orders', written: 1, records: [{ partition: 0, offset: 0, timestamp: 1 }] });
+  assert.equal(many.written, 2);
+  assert.deepEqual(sent.slice(0, 3), [
+    { connection: 4, topic: 'orders', records: [{ value: '{"id":1}', key: 'order-1', headers: { source: 'orknux', n: '2' } }] },
+    { connection: 4, topic: 'orders', records: [{ value: 'plain' }] },
+    { connection: 4, topic: 'orders', records: [{ value: '{"id":2}', key: 'order-2', partition: 1 }, { value: 'text alone' }] },
+  ]);
 });
 
 test('jira assign gives an issue to whoever the token is, by the id each deployment takes', async () => {
