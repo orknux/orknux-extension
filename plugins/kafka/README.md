@@ -3,11 +3,13 @@
 A Kafka cluster's shape, read from a workflow's condition or an agent's hand:
 which topics there are and how they are laid out, how many records each holds,
 whether a partition has lost a replica, and whether a consumer group is keeping
-up.
+up - and messages written to a topic.
 
-**Metadata only.** Nothing here reads a record, writes one, or changes
-anything - every call describes or lists. The one capability it asks for,
-`KAFKA_READ_METADATA`, says exactly that.
+**Two capabilities, two decisions.** `KAFKA_READ_METADATA` describes and lists
+and never reads a record. `KAFKA_PRODUCE` writes messages to a topic, which
+every consumer of it then reads. Nothing here reads a record or changes a
+topic's settings. Writing needs Orknux 1.4.11 or later; on an older server
+install 0.1.1, which only reads.
 
 It brings a connection kind of its own, **Kafka**. Add one per cluster:
 
@@ -29,8 +31,9 @@ Every call takes the connection to ask as its first argument, `kafka`, so
 production and staging are two connections in one workspace and each call says
 which it means. Testing a connection asks the cluster for its id and brokers.
 
-The login needs only `Describe` on the cluster, its topics and its groups, and
-`DescribeConfigs` on topics for their settings.
+Reading needs only `Describe` on the cluster, its topics and its groups, and
+`DescribeConfigs` on topics for their settings. Writing needs `Write` on the
+topic as well; a login without it is refused by the cluster, in words.
 
 | Function | Answers |
 |---|---|
@@ -39,8 +42,11 @@ The login needs only `Describe` on the cluster, its topics and its groups, and
 | `describeTopic(kafka, topic)` | Every partition's leader, replicas, in-sync replicas, earliest and latest offset; the settings that differ from the defaults. |
 | `listGroups(kafka, query, limit)` | Consumer groups by id with their state. |
 | `describeGroup(kafka, group)` | A group's members and their partitions, and its committed offset and lag on every partition. |
+| `produce(kafka, topic, message, key, headers)` | Writes one message - text, with an optional key and headers - and says its partition and offset. |
+| `produceBatch(kafka, topic, messages)` | Writes up to 100 messages in order, each `{ value, key?, headers? }`, and says where each landed. |
 
-All five are offered to agents as tools.
+All seven are offered to agents as tools. A write is acknowledged by every
+in-sync replica before it answers, so an offset it says is an offset kept.
 
 The server makes every call with Kafka's own client, so the plugin never holds
 a socket or a password. Kafka's client cannot go through a proxy: a broker one

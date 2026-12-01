@@ -1,12 +1,13 @@
 /*
  * Kafka - a cluster's metadata, read from a workflow or by an agent: which
  * topics there are and how they are laid out, how many records each holds,
- * and which consumer groups are keeping up.
+ * and which consumer groups are keeping up - and records written to a topic.
  *
- * Metadata only, and on purpose: nothing here reads a record, writes one or
- * changes anything. The capability it asks for, KAFKA_READ_METADATA, says
- * exactly that, so granting it is granting a look at the shape of a cluster
- * and nothing more.
+ * Two capabilities, because they are two decisions. KAFKA_READ_METADATA is a
+ * look at the shape of a cluster and never a record. KAFKA_PRODUCE writes
+ * records, which every consumer of the topic then reads; an administrator
+ * accepts it separately, and a login that may only describe is refused by the
+ * cluster in words. Nothing here reads a record or changes a topic's settings.
  *
  * The plugin never talks to a broker. Kafka's protocol is not HTTP, so the
  * request door could not reach one even if it were granted; the server holds
@@ -39,6 +40,31 @@ function ask(connection, what, args) {
     throw new Error(answered.error);
   }
   return answered;
+}
+
+/** A write through the server's door, answered or thrown in its own words. */
+function write(connection, topic, records) {
+  const name = String(topic ?? '').trim();
+  if (name.length === 0) throw new Error('which topic? pass its name');
+  if (typeof orknux.kafka.produce !== 'function') {
+    throw new Error('this Orknux server cannot write to Kafka; writing needs Orknux 1.4.11 or later');
+  }
+  const answered = orknux.kafka.produce(cluster(connection), name, records);
+  if (answered === null || typeof answered !== 'object') {
+    throw new Error('the write to Kafka came back as nothing');
+  }
+  if (typeof answered.error === 'string') {
+    throw new Error(answered.error);
+  }
+  return answered;
+}
+
+/** A map of header names to values, as text, or nothing. */
+function headersOf(given) {
+  if (given === undefined || given === null || typeof given !== 'object' || Array.isArray(given)) return undefined;
+  const out = {};
+  Object.keys(given).forEach((name) => { out[String(name)] = String(given[name]); });
+  return Object.keys(out).length === 0 ? undefined : out;
 }
 
 /** A count a caller gave, held to what the server will answer. */
@@ -74,9 +100,10 @@ workspace secret. With a certificate and no login the
 connection is \`SSL\`; with both it is \`SASL_SSL\`. A broker certified by an
 internal authority also needs that authority added under Admin → Networking.
 
-The login needs only to describe: \`Describe\` on the cluster, topics and
-groups, and \`DescribeConfigs\` on topics for their settings. Nothing is read
-from a topic and nothing is changed.
+Reading needs only to describe: \`Describe\` on the cluster, topics and
+groups, and \`DescribeConfigs\` on topics for their settings. Writing a
+message needs \`Write\` on the topic as well. Nothing is ever read from a
+topic, and no setting is changed.
 
 Kafka's client cannot go through a proxy, so a broker an installation's proxy
 rule routes is refused rather than reached around the rule.
@@ -117,7 +144,7 @@ export default class Kafka extends OrknuxPlugin {
   }
 
   capabilities() {
-    return ['KAFKA_READ_METADATA'];
+    return ['KAFKA_READ_METADATA', 'KAFKA_PRODUCE'];
   }
 
   objects() {
@@ -246,6 +273,24 @@ export default class Kafka extends OrknuxPlugin {
           { name: 'lag', kind: 'number', description: 'Its lag over every partition, summed.' },
         ],
       }),
+      new OrknuxObject({
+        name: 'WrittenRecord',
+        description: 'Where one written record landed.',
+        properties: [
+          { name: 'partition', kind: 'number' },
+          { name: 'offset', kind: 'number', description: 'Its offset in that partition - kept, since every in-sync replica acknowledged it.' },
+          { name: 'timestamp', kind: 'number', description: 'Milliseconds since the epoch, as the broker stamped it.' },
+        ],
+      }),
+      new OrknuxObject({
+        name: 'Written',
+        description: 'What a write put on a topic.',
+        properties: [
+          { name: 'topic', kind: 'string' },
+          { name: 'written', kind: 'number', description: 'How many records.' },
+          { name: 'records', kind: 'array', of: 'WrittenRecord', description: 'In the order they were given.' },
+        ],
+      }),
     ];
   }
 
@@ -257,6 +302,8 @@ export default class Kafka extends OrknuxPlugin {
       new OrknuxFunctionTool({ function: 'describeTopic' }),
       new OrknuxFunctionTool({ function: 'listGroups' }),
       new OrknuxFunctionTool({ function: 'describeGroup' }),
+      new OrknuxFunctionTool({ function: 'produce' }),
+      new OrknuxFunctionTool({ function: 'produceBatch' }),
     ];
   }
 
@@ -337,6 +384,66 @@ export default class Kafka extends OrknuxPlugin {
           const name = String(group ?? '').trim();
           if (name.length === 0) throw new Error('which consumer group? pass its id');
           return ask(kafka, 'group', { name });
+        },
+      }),
+
+      new OrknuxFunction({
+        name: 'produce',
+        description:
+          'Writes one message to a Kafka topic and answers where it landed - its partition and offset. ' +
+          'message is the value as text; to send JSON, pass it as text. key decides the partition (the ' +
+          'same key always lands in the same one, so it keeps related messages in order) - leave it ' +
+          'empty to let Kafka spread them. headers is a map of names to text values. Every consumer of ' +
+          'the topic will read it, so write only what was asked for.',
+        params: [
+          CONNECTION,
+          { name: 'topic', type: 'string' },
+          { name: 'message', type: 'string' },
+          { name: 'key', type: 'string', required: false, default: '' },
+          { name: 'headers', type: 'map', required: false, default: {} },
+        ],
+        returnType: 'Written',
+        run: (kafka, topic, message, key, headers) => {
+          const record = { value: message === undefined || message === null ? null : String(message) };
+          const keyed = String(key ?? '');
+          if (keyed.length > 0) record.key = keyed;
+          const named = headersOf(headers);
+          if (named !== undefined) record.headers = named;
+          return write(kafka, topic, [record]);
+        },
+      }),
+
+      new OrknuxFunction({
+        name: 'produceBatch',
+        description:
+          'Writes several messages to one Kafka topic in one call, at most 100, and answers where each ' +
+          'landed, in order. Each message is { "value": "...", "key": "...", "headers": { "name": "value" } } ' +
+          'with only value required, or plain text as the value alone. If one fails, the answer says which ' +
+          'and how many before it were written.',
+        params: [
+          CONNECTION,
+          { name: 'topic', type: 'string' },
+          {
+            name: 'messages',
+            type: 'array',
+            description: '[{"value": "{\\"order\\": 1}", "key": "order-1"}, {"value": "plain text"}]',
+          },
+        ],
+        returnType: 'Written',
+        run: (kafka, topic, messages) => {
+          const listed = Array.isArray(messages) ? messages : [];
+          if (listed.length === 0) throw new Error('there is nothing to write; pass at least one message');
+          if (listed.length > 100) throw new Error(`${listed.length} messages is more than one call writes; send at most 100`);
+          const records = listed.map((one) => {
+            if (one === null || typeof one !== 'object') return { value: one === undefined || one === null ? null : String(one) };
+            const record = { value: one.value === undefined || one.value === null ? null : typeof one.value === 'string' ? one.value : JSON.stringify(one.value) };
+            if (one.key !== undefined && one.key !== null && String(one.key).length > 0) record.key = String(one.key);
+            const named = headersOf(one.headers);
+            if (named !== undefined) record.headers = named;
+            if (one.partition !== undefined && one.partition !== null) record.partition = Number(one.partition);
+            return record;
+          });
+          return write(kafka, topic, records);
         },
       }),
     ];

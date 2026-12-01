@@ -9,8 +9,8 @@
     "messaging",
     "observability"
   ],
-  "summary": "Read a Kafka cluster's topics, partitions and consumer lag.",
-  "version": "0.1.1",
+  "summary": "Read a Kafka cluster's topics, partitions and consumer lag, and write messages to a topic.",
+  "version": "0.2.0",
   "icon": "icon.svg",
   "descriptionPath": "README.md"
 }
