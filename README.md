@@ -88,6 +88,13 @@ the server's own Kafka client, never a record. Needs Orknux 1.4.7 or later.
 
     https://raw.githubusercontent.com/michjak-szymanski/orknux-extension/main/plugins/kafka/kafka.js
 
+**[activemq](plugins/activemq/activemq.js)** reads an ActiveMQ Classic or
+Artemis broker through its management API - each queue's depth and consumers,
+each topic's subscribers - browses what waits on a queue without taking it, and
+sends a persistent message to a queue or a topic.
+
+    https://raw.githubusercontent.com/michjak-szymanski/orknux-extension/main/plugins/activemq/activemq.js
+
 Each folder holds the plugin, its `plugin.json` marketplace manifest, the
 `README.md` that manifest names and the two icons — one file each, as the
 server loads them.

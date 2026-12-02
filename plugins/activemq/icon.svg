@@ -1,0 +1,14 @@
+<!--
+  ActiveMQ, for a light listing. Drawn here, because neither collection publishes its mark.
+  Regenerate with plugins/icons.mjs; do not hand-edit.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" role="img">
+  <title>ActiveMQ</title>
+  <g fill="none" stroke="#1E232B" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M1.5 12h5"/>
+    <path d="M4.5 9.5L7 12l-2.5 2.5"/>
+    <path d="M9.5 7.5h4v9h-4z"/>
+    <path d="M15.5 7.5h4v9h-4z"/>
+    <path d="M19.5 12h3"/>
+  </g>
+</svg>

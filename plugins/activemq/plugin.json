@@ -1,0 +1,16 @@
+{
+  "$schema": "https://orknux.ai/marketplace/plugin.schema.json",
+  "key": "activemq",
+  "name": "ActiveMQ",
+  "author": "Orknux",
+  "tags": [
+    "activemq",
+    "messaging",
+    "queues",
+    "observability"
+  ],
+  "summary": "Read an ActiveMQ Classic or Artemis broker's queues and topics, browse what waits on a queue, and send a message.",
+  "version": "0.1.0",
+  "icon": "icon.svg",
+  "descriptionPath": "README.md"
+}

@@ -92,6 +92,18 @@ const TITLES = { slack: 'Slack', microsoft: 'Microsoft' };
  */
 const DRAWN = [
   {
+    /* Neither collection has ActiveMQ either: a message going into a queue of two and out the far end. */
+    plugin: 'activemq',
+    title: 'ActiveMQ',
+    paths: [
+      'M1.5 12h5',
+      'M4.5 9.5L7 12l-2.5 2.5',
+      'M9.5 7.5h4v9h-4z',
+      'M15.5 7.5h4v9h-4z',
+      'M19.5 12h3',
+    ],
+  },
+  {
     plugin: 'musescore',
     title: 'MuseScore',
     paths: [

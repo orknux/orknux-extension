@@ -3858,6 +3858,171 @@ test('prometheus asks whichever server the call names', async () => {
   }
 });
 
+test('the activemq plugin declares what the server would accept', async () => {
+  const inspected = await inspect(shipped('activemq'));
+
+  assert.equal(inspected.id, 'activemq');
+  assert.deepEqual(validate(inspected), []);
+
+  /* A connection kind of its own, with a guide and a check that asks the broker who it is. */
+  assert.equal(inspected.connectionTypes.length, 1);
+  const [kind] = inspected.connectionTypes;
+  assert.equal(kind.name, 'broker');
+  assert.equal(kind.label, 'ActiveMQ');
+  assert.equal(kind.checks, true);
+  assert.ok(kind.guide.length <= 4000, `the guide is ${kind.guide.length} characters`);
+
+  for (const declared of inspected.functions) {
+    assert.deepEqual([declared.params[0].name, declared.params[0].type], ['activemq', 'connection'], `${declared.name} takes the broker first`);
+  }
+  assert.deepEqual(inspected.permissions, []);
+  assert.deepEqual(inspected.capabilities, ['NETWORK_REQUEST']);
+  assert.deepEqual(inspected.functions.map((declared) => declared.name), ['broker', 'listQueues', 'listTopics', 'browseQueue', 'send']);
+  assert.deepEqual(inspected.tools.map((declared) => declared.name), ['broker', 'listQueues', 'listTopics', 'browseQueue', 'send']);
+});
+
+test('activemq tells Classic from Artemis by where its Jolokia answers, and speaks to each', async () => {
+  const url = new URL(`../../plugins/activemq/activemq.js`, import.meta.url);
+  const { default: ActiveMQ } = await import(url.href);
+  const functions = Object.create(ActiveMQ.prototype).functions();
+  const call = (name) => functions.find((one) => one.name === name);
+  const connection = (where) => ({ id: 1, type: 'HTTP', pluginType: 'activemq/broker', url: where, authType: 'BASIC', headers: { Authorization: 'Basic YTpi' } });
+
+  assert.throws(() => call('broker').run(null), /no ActiveMQ connection was given/);
+  assert.throws(() => call('broker').run(7), /not an ActiveMQ connection of this plugin's kind/);
+
+  const CLASSIC = 'org.apache.activemq:brokerName=localhost,type=Broker';
+  const ARTEMIS = 'org.apache.activemq.artemis:broker="0.0.0.0"';
+  const asked = [];
+  const front = globalThis.orknux.http.post;
+  const reply = (status, json) => ({ status, headers: {}, body: JSON.stringify(json), json });
+  /* One broker of each kind, answering only at its own path. */
+  const brokerAt = (product) => (where, body, headers) => {
+    asked.push({ url: where, body, headers });
+    if (product === 'classic' && where.includes('/api/message/')) return { status: 200, headers: {}, body: 'Message sent' };
+    const mine = product === 'classic' ? '/api/jolokia/' : '/console/jolokia/';
+    if (!where.endsWith(mine)) return { status: 404, headers: {}, body: 'Not Found' };
+    return reply(200, body.map((request) => {
+      if (request.type === 'search' && request.mbean.startsWith('org.apache.activemq.artemis:broker=*')) {
+        return { status: 200, value: product === 'artemis' ? [ARTEMIS] : [] };
+      }
+      if (request.type === 'search' && request.mbean.startsWith('org.apache.activemq:type=Broker')) {
+        return { status: 200, value: product === 'classic' ? [CLASSIC] : [] };
+      }
+      if (request.type === 'search') return { status: 200, value: [`${ARTEMIS},component=addresses,address="orders",subcomponent=queues,routing-type="anycast",queue="orders"`] };
+      if (request.type === 'read' && request.mbean.includes('destinationType=Queue')) {
+        return { status: 200, value: {
+          [`${CLASSIC},destinationName=orders,destinationType=Queue`]: { Name: 'orders', QueueSize: 3, ConsumerCount: 0, ProducerCount: 0, EnqueueCount: 5, DequeueCount: 2, ExpiredCount: 0, DLQ: false },
+          [`${CLASSIC},destinationName=ActiveMQ.DLQ,destinationType=Queue`]: { Name: 'ActiveMQ.DLQ', QueueSize: 1, ConsumerCount: 0, ProducerCount: 0, EnqueueCount: 1, DequeueCount: 0, ExpiredCount: 0, DLQ: true },
+        } };
+      }
+      if (request.type === 'read' && request.mbean.includes('destinationType=Topic')) {
+        return { status: 200, value: {
+          [`${CLASSIC},destinationName=events,destinationType=Topic`]: { Name: 'events', ConsumerCount: 2, EnqueueCount: 9 },
+          [`${CLASSIC},destinationName=ActiveMQ.Advisory.Queue,destinationType=Topic`]: { Name: 'ActiveMQ.Advisory.Queue', ConsumerCount: 0, EnqueueCount: 1 },
+        } };
+      }
+      if (request.type === 'read' && request.mbean.includes('subcomponent=queues')) {
+        return { status: 200, value: {
+          [`${ARTEMIS},queue="orders"`]: { Name: 'orders', Address: 'orders', RoutingType: 'ANYCAST', MessageCount: 4, ConsumerCount: 1, MessagesAdded: 6, MessagesAcknowledged: 2, MessagesExpired: 0, Internal: false },
+          [`${ARTEMIS},queue="sub-1"`]: { Name: 'sub-1', Address: 'events', RoutingType: 'MULTICAST', MessageCount: 0, ConsumerCount: 1, Internal: false },
+          [`${ARTEMIS},queue="$sys"`]: { Name: '$sys.mqtt.sessions', Address: '$sys.mqtt.sessions', RoutingType: 'ANYCAST', MessageCount: 0, ConsumerCount: 0, Internal: false },
+        } };
+      }
+      if (request.type === 'read' && request.mbean.endsWith('address=*')) {
+        return { status: 200, value: {
+          [`${ARTEMIS},address="events"`]: { Address: 'events', RoutingTypes: ['MULTICAST'], QueueCount: 1, RoutedMessageCount: 7, UnRoutedMessageCount: 2, MessageCount: 0, Internal: false },
+          [`${ARTEMIS},address="orders"`]: { Address: 'orders', RoutingTypes: ['ANYCAST'], QueueCount: 1, RoutedMessageCount: 6, UnRoutedMessageCount: 0, MessageCount: 4, Internal: false },
+          [`${ARTEMIS},address="notifications"`]: { Address: 'activemq.notifications', RoutingTypes: ['MULTICAST'], QueueCount: 0, Internal: false },
+        } };
+      }
+      if (request.type === 'read') {
+        return { status: 200, value: product === 'classic'
+          ? { BrokerName: 'localhost', BrokerVersion: '6.1.4', Uptime: '5 minutes', Queues: [{}, {}], Topics: [{ objectName: 'x,destinationName=events' }, { objectName: 'x,destinationName=ActiveMQ.Advisory.Queue' }], TotalMessageCount: 4, TotalConsumerCount: 0, MemoryPercentUsage: 1, StorePercentUsage: 0 }
+          : { Name: '0.0.0.0', Version: '2.44.0', Uptime: '1 minute', QueueNames: ['orders', '$sys.mqtt.sessions'], TotalMessageCount: 4, TotalConsumerCount: 1, AddressMemoryUsagePercentage: 0, DiskStoreUsage: 0.25 } };
+      }
+      if (request.operation === 'browse()' && request.mbean.includes('destinationName=gone')) {
+        return { status: 404, error_type: 'javax.management.InstanceNotFoundException', error: `javax.management.InstanceNotFoundException : ${request.mbean}` };
+      }
+      if (request.operation === 'browse()') {
+        return { status: 200, value: [{ JMSMessageID: 'ID:1', JMSTimestamp: '2026-12-02T09:47:39Z', JMSDeliveryMode: 'PERSISTENT', JMSPriority: 4, JMSRedelivered: true, Text: 'hello', StringProperties: { kind: 'test' }, IntProperties: { tries: 3 } }] };
+      }
+      if (request.operation === 'browse(int,int)') {
+        return { status: 200, value: [{ messageID: '23', timestamp: 1796204898853, durable: true, priority: 0, redelivered: false, text: 'hello artemis', StringProperties: { kind: 'test' } }] };
+      }
+      if (request.operation?.startsWith('sendMessage')) return { status: 200, value: '28' };
+      return { status: 200, value: null };
+    }));
+  };
+
+  let classic;
+  let artemis;
+  try {
+    globalThis.orknux.http.post = brokerAt('classic');
+    const where = connection('http://mq.example:8161/');
+    classic = {
+      broker: call('broker').run(where),
+      queues: call('listQueues').run(where, '', 200, false),
+      dlq: call('listQueues').run(where, 'dlq', 200, false),
+      topics: call('listTopics').run(where, '', 200, false),
+      browsed: call('browseQueue').run(where, 'orders', 20),
+      sent: call('send').run(where, 'orders', 'hi there', { orderId: 42 }, 'queue'),
+    };
+    /* A queue that is not there is said as one, not as Classic's MBean name. */
+    assert.throws(() => call('browseQueue').run(where, 'gone', 5), /ActiveMQ has no queue named gone - listQueues says which there are/);
+    const sentAt = asked.find((one) => one.url.includes('/api/message/'));
+    /* The REST send: persistent, the properties in the query, the body form-encoded. */
+    assert.match(sentAt.url, /^http:\/\/mq\.example:8161\/api\/message\/orders\?type=queue&JMSDeliveryMode=persistent&orderId=42$/);
+    assert.equal(sentAt.body, 'body=hi%20there');
+    assert.equal(sentAt.headers['content-type'], 'application/x-www-form-urlencoded');
+    /* Classic refuses a request without an Origin; the broker's own is sent, with the login. */
+    assert.equal(asked[0].headers.origin, 'http://mq.example:8161');
+    assert.equal(asked[0].headers.Authorization, 'Basic YTpi');
+
+    asked.length = 0;
+    globalThis.orknux.http.post = brokerAt('artemis');
+    const other = connection('http://artemis.example:8161');
+    artemis = {
+      broker: call('broker').run(other),
+      queues: call('listQueues').run(other, '', 200, false),
+      topics: call('listTopics').run(other, '', 200, false),
+      browsed: call('browseQueue').run(other, 'orders', 5),
+      sent: call('send').run(other, 'orders', 'hi', {}, ''),
+    };
+    /* Classic's path asked first and passed over, then Artemis's. */
+    assert.equal(asked[0].url, 'http://artemis.example:8161/api/jolokia/');
+    assert.equal(asked[1].url, 'http://artemis.example:8161/console/jolokia/');
+    const send = asked.flatMap((one) => (Array.isArray(one.body) ? one.body : [])).find((request) => request.operation?.startsWith('sendMessage'));
+    assert.deepEqual(send.arguments, [{}, 3, 'hi', true, null, null]);
+
+    /* Neither broker at the address: said, with where it looked. */
+    globalThis.orknux.http.post = () => ({ status: 404, headers: {}, body: 'Not Found' });
+    assert.throws(() => call('broker').run(connection('http://nothing.example:8161')), /no ActiveMQ management API answered at http:\/\/nothing\.example:8161 - tried .*api\/jolokia \(404\), .*console\/jolokia \(404\)/);
+    globalThis.orknux.http.post = () => ({ status: 401, headers: {}, body: '' });
+    assert.throws(() => call('broker').run(connection('http://mq.example:8161')), /refused the login \(401\)/);
+  } finally {
+    globalThis.orknux.http.post = front;
+  }
+
+  assert.equal(classic.broker.product, 'ActiveMQ Classic');
+  assert.equal(classic.broker.version, '6.1.4');
+  assert.equal(classic.broker.topics, 1, 'advisory topics are not counted');
+  assert.deepEqual(classic.queues.queues.map((queue) => [queue.name, queue.messages, queue.consumers, queue.deadLetter]), [['ActiveMQ.DLQ', 1, 0, true], ['orders', 3, 0, false]]);
+  assert.deepEqual(classic.dlq.queues.map((queue) => queue.name), ['ActiveMQ.DLQ']);
+  assert.deepEqual(classic.topics.topics.map((topic) => [topic.name, topic.subscribers]), [['events', 2]]);
+  assert.deepEqual(classic.browsed.messages[0].properties, [{ name: 'kind', value: 'test' }, { name: 'tries', value: '3' }]);
+  assert.equal(classic.browsed.messages[0].redelivered, true);
+  assert.deepEqual(classic.sent, { destination: 'orders', type: 'queue', product: 'ActiveMQ Classic', messageId: null, persistent: true });
+
+  assert.equal(artemis.broker.product, 'ActiveMQ Artemis');
+  assert.equal(artemis.broker.storePercent, 25);
+  assert.deepEqual(artemis.queues.queues.map((queue) => [queue.name, queue.messages]), [['orders', 4]], 'a subscription and $sys are not queues here');
+  assert.deepEqual(artemis.topics.topics.map((topic) => [topic.name, topic.subscribers, topic.unrouted]), [['events', 1, 2]]);
+  assert.equal(artemis.browsed.messages[0].text, 'hello artemis');
+  assert.equal(artemis.browsed.messages[0].timestamp, new Date(1796204898853).toISOString());
+  assert.deepEqual(artemis.sent, { destination: 'orders', type: 'queue', product: 'ActiveMQ Artemis', messageId: '28', persistent: true });
+});
+
 test('the anki plugin declares what the server would accept', async () => {
   const inspected = await inspect(shipped('anki'));
 
@@ -4990,6 +5155,7 @@ test('the sweeps below are sweeping something', () => {
    * whole-repository invariants to nothing at all.
    */
   assert.deepEqual(everyPlugin, [
+    'activemq',
     'anki',
     'confluence',
     'github',
