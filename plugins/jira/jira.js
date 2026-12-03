@@ -566,7 +566,20 @@ function listed(issue, site) {
     resolution: at(at(fields, 'resolution'), 'name'),
     links: (at(fields, 'issuelinks') ?? []).map(linked).filter((one) => one !== null),
     attachments: attachmentsOf(fields),
+    ...commentsOn(fields, site, at(issue, 'key')),
   };
+}
+
+/** The newest few comments an opened issue carries, and how many it has; empty and null from a search. */
+function commentsOn(fields, site, key) {
+  const held = at(fields, 'comment');
+  if (held === null || typeof held !== 'object') {
+    return { comments: [], commentCount: null };
+  }
+  const all = at(held, 'comments');
+  const listed = newestFirst((Array.isArray(all) ? all : []).map((one) => commentOf(one, site, key)));
+  const total = at(held, 'total');
+  return { comments: listed.slice(0, COMMENTS_ON_OPEN), commentCount: typeof total === 'number' ? total : listed.length };
 }
 
 /**
@@ -741,6 +754,59 @@ function heldUnder(contentKey) {
     return { base64: encoded.base64, contentType: kind.contentType ?? null };
   }
   return { base64: held, contentType: kind?.contentType ?? null };
+}
+
+/** How many of the newest comments openIssue carries; jira_comments reads the rest. */
+const COMMENTS_ON_OPEN = 10;
+
+/** One comment as `IssueComment` - wiki markup on Server, a document on Cloud, both as text. */
+function commentOf(one, site, key) {
+  const id = at(one, 'id');
+  return {
+    id: id,
+    author: at(at(one, 'author'), 'displayName'),
+    created: at(one, 'created'),
+    updated: at(one, 'updated'),
+    text: plainOf(at(one, 'body')),
+    url: `${site}/browse/${key}?focusedCommentId=${id}`,
+  };
+}
+
+/** Newest first, whatever order Jira handed them in. */
+function newestFirst(comments) {
+  return [...comments].sort((a, b) => String(b.created ?? '').localeCompare(String(a.created ?? '')));
+}
+
+/**
+ * A page of an issue's comments, newest first.
+ *
+ * Newest first because the latest word is what an agent picking up a ticket
+ * needs, and a thread of three hundred comments is read from its end. Jira is
+ * asked to order them (`-created`, which Cloud and Server both take) and they
+ * are sorted again here, so a Jira that ignores the parameter still answers
+ * in the order promised.
+ */
+function commentsPage(settings, key, limit, startAt) {
+  const named = typeof key === 'string' ? key.trim() : '';
+  if (named.length === 0) {
+    throw new Error('there is no issue key to read comments from');
+  }
+  const most = Number.isFinite(limit) && limit > 0 ? Math.min(Math.floor(limit), 100) : 20;
+  const from = Number.isFinite(startAt) && startAt > 0 ? Math.floor(startAt) : 0;
+  const read = call(settings, {
+    path: `/rest/api/2/issue/${encodeURIComponent(named)}/comment?startAt=${from}&maxResults=${most}&orderBy=-created`,
+  });
+  const site = root(settings);
+  const held = at(read, 'comments');
+  const comments = newestFirst((Array.isArray(held) ? held : []).map((one) => commentOf(one, site, named)));
+  const total = at(read, 'total');
+  const next = from + comments.length;
+  return {
+    key: named,
+    total: typeof total === 'number' ? total : comments.length,
+    comments: comments,
+    nextStartAt: typeof total === 'number' && next < total && comments.length > 0 ? next : null,
+  };
 }
 
 /** What counts as text when an attachment is read: answered as itself rather than only as a key. */
@@ -949,6 +1015,34 @@ export default class Jira extends OrknuxPlugin {
         properties: [
           { name: 'id', kind: 'string', description: 'What Jira calls it.' },
           { name: 'url', kind: 'string', description: 'A link that opens the issue at this comment.' },
+        ],
+      }),
+
+      new OrknuxObject({
+        name: 'IssueComment',
+        description: 'One comment on an issue, as somebody wrote it.',
+        properties: [
+          { name: 'id', kind: 'string', description: 'What Jira calls it.' },
+          { name: 'author', kind: 'string', description: 'Display name of whoever wrote it.' },
+          { name: 'created', kind: 'string', description: 'ISO 8601, when it was written.' },
+          { name: 'updated', kind: 'string', description: 'ISO 8601, when it was last edited.' },
+          { name: 'text', kind: 'string', description: 'What it says: wiki markup on Server, plain text on Cloud.' },
+          { name: 'url', kind: 'string', description: 'A link that opens the issue at this comment.' },
+        ],
+      }),
+
+      new OrknuxObject({
+        name: 'Comments',
+        description: "A page of an issue's comments, newest first.",
+        properties: [
+          { name: 'key', kind: 'string', description: 'The issue they are on.' },
+          { name: 'total', kind: 'number', description: 'How many comments the issue has in all.' },
+          { name: 'comments', kind: 'array', of: 'IssueComment', description: 'This page, newest first.' },
+          {
+            name: 'nextStartAt',
+            kind: 'number',
+            description: 'Pass it as startAt for the next, older page; null when this page reached the oldest.',
+          },
         ],
       }),
 
@@ -1221,6 +1315,13 @@ export default class Jira extends OrknuxPlugin {
             of: 'Attachment',
             description: 'The files on it - jira_readAttachment reads one by its id or filename. Empty from a search.',
           },
+          {
+            name: 'comments',
+            kind: 'array',
+            of: 'IssueComment',
+            description: 'The newest ten comments, newest first; jira_comments reads the rest. Empty from a search.',
+          },
+          { name: 'commentCount', kind: 'number', description: 'How many comments it has in all. Null from a search.' },
           { name: 'created', kind: 'string', description: 'ISO 8601, as Jira gives it.' },
           { name: 'updated', kind: 'string', description: 'ISO 8601. What "recently touched" is read off.' },
           { name: 'url', kind: 'string', description: 'The browse link, for a person to open.' },
@@ -1771,6 +1872,7 @@ in use, its entries appear here too, but its approval state does not.`,
       new OrknuxFunctionTool({ function: 'search' }),
       new OrknuxFunctionTool({ function: 'openIssue' }),
       new OrknuxFunctionTool({ function: 'comment' }),
+      new OrknuxFunctionTool({ function: 'comments' }),
       /*
        * Not its function, for the reason Slack's uploadBinary is not: a model
        * copying kilobytes of base64 into an argument gets one character wrong
@@ -1911,8 +2013,8 @@ in use, its entries appear here too, but its approval state does not.`,
         name: 'openIssue',
         description:
           'Opens one issue whole by its key (PROJ-123): summary, description, status, type, ' +
-          'priority, assignee, reporter, labels, resolution, created, updated and a url. The ' +
-          'description comes back as text. Read this before commenting on or moving an issue, ' +
+          'priority, assignee, reporter, labels, resolution, created, updated, a url, its attachments ' +
+          'and its newest ten comments. The description comes back as text. Read this before commenting on or moving an issue, ' +
           'rather than acting on the summary alone.',
         params: [{ name: 'key', type: 'string' }],
         /* The shape declared above, not a map — see objects(). */
@@ -1965,6 +2067,22 @@ in use, its entries appear here too, but its approval state does not.`,
             url: `${root(this.settings)}/browse/${named}?focusedCommentId=${at(made, 'id')}`,
           };
         },
+      }),
+
+      new OrknuxFunction({
+        name: 'comments',
+        description:
+          'Reads the comments on an issue, newest first: who wrote each, when, what it says and a link ' +
+          'to it. jira_openIssue already carries the newest ten; this is for the rest of a long thread. ' +
+          'limit is the page size, 20 if not given and 100 at most; startAt is the nextStartAt the ' +
+          'previous page answered, to read further back.',
+        params: [
+          { name: 'key', type: 'string' },
+          { name: 'limit', type: 'number', required: false, default: 20 },
+          { name: 'startAt', type: 'number', required: false, default: 0 },
+        ],
+        returnType: 'Comments',
+        run: (key, limit, startAt) => commentsPage(this.settings, key, limit, startAt),
       }),
 
       new OrknuxFunction({

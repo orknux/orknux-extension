@@ -2343,11 +2343,11 @@ test('the jira plugin declares what the server would accept', async () => {
   assert.deepEqual(inspected.capabilities, ['NETWORK_REQUEST']);
   assert.deepEqual(
     inspected.functions.map((declared) => declared.name),
-    ['search', 'openIssue', 'comment', 'attach', 'transition', 'assign', 'form', 'createIssue', 'updateIssue', 'link', 'rank', 'groupMembers', 'userInfo', 'timeLogged', 'isMentioned'],
+    ['search', 'openIssue', 'comment', 'comments', 'attach', 'transition', 'assign', 'form', 'createIssue', 'updateIssue', 'link', 'rank', 'groupMembers', 'userInfo', 'timeLogged', 'isMentioned'],
   );
   assert.deepEqual(
     inspected.tools.map((declared) => declared.name),
-    ['search', 'openIssue', 'comment', 'attach', 'attachBase64', 'readAttachment', 'transition', 'assign', 'form', 'createIssue', 'updateIssue', 'link', 'rank', 'groupMembers', 'userInfo', 'timeLogged'],
+    ['search', 'openIssue', 'comment', 'comments', 'attach', 'attachBase64', 'readAttachment', 'transition', 'assign', 'form', 'createIssue', 'updateIssue', 'link', 'rank', 'groupMembers', 'userInfo', 'timeLogged'],
   );
   /* The project's own fields ride in a map, optional and empty by default, last. */
   const create = inspected.functions.find((declared) => declared.name === 'createIssue');
@@ -2361,10 +2361,10 @@ test('the jira plugin declares what the server would accept', async () => {
    */
   assert.deepEqual(
     inspected.objects.map((shape) => shape.name),
-    ['Search', 'Comment', 'Attached', 'Attachment', 'AttachmentContent', 'Moved', 'Assigned', 'Raised', 'Link', 'Worklog', 'LoggedDay', 'TimeLogged', 'Person', 'UserInfo', 'Members', 'Linked', 'Ranked', 'Updated', 'Field', 'Form', 'Issue'],
+    ['Search', 'Comment', 'IssueComment', 'Comments', 'Attached', 'Attachment', 'AttachmentContent', 'Moved', 'Assigned', 'Raised', 'Link', 'Worklog', 'LoggedDay', 'TimeLogged', 'Person', 'UserInfo', 'Members', 'Linked', 'Ranked', 'Updated', 'Field', 'Form', 'Issue'],
   );
   const issue = inspected.objects.find((shape) => shape.name === 'Issue');
-  assert.equal(issue.properties.length, 15);
+  assert.equal(issue.properties.length, 17);
   /* Links are a list of a declared shape, read from this issue's side. */
   const links = issue.properties.find((property) => property.name === 'links');
   assert.equal(links.kind, 'array');
@@ -2383,12 +2383,12 @@ test('the jira plugin declares what the server would accept', async () => {
 
   assert.deepEqual(
     inspected.functions.map((one) => one.returnType),
-    ['Search', 'Issue', 'Comment', 'Attached', 'Moved', 'Assigned', 'Form', 'Raised', 'Updated', 'Linked', 'Ranked', 'Members', 'UserInfo', 'TimeLogged', 'boolean'],
+    ['Search', 'Issue', 'Comment', 'Comments', 'Attached', 'Moved', 'Assigned', 'Form', 'Raised', 'Updated', 'Linked', 'Ranked', 'Members', 'UserInfo', 'TimeLogged', 'boolean'],
   );
   /* A proxy carries its function's own return, so the tools agree by construction. */
   assert.deepEqual(
     inspected.tools.map((one) => one.returnType),
-    ['Search', 'Issue', 'Comment', 'Attached', 'Attached', 'AttachmentContent', 'Moved', 'Assigned', 'Form', 'Raised', 'Updated', 'Linked', 'Ranked', 'Members', 'UserInfo', 'TimeLogged'],
+    ['Search', 'Issue', 'Comment', 'Comments', 'Attached', 'Attached', 'AttachmentContent', 'Moved', 'Assigned', 'Form', 'Raised', 'Updated', 'Linked', 'Ranked', 'Members', 'UserInfo', 'TimeLogged'],
   );
   /* `Search` holds the same shape `openIssue` answers, rather than a second one. */
   const search = inspected.objects.find((shape) => shape.name === 'Search');
@@ -2469,6 +2469,56 @@ test('jira attach sends what a key holds as one multipart file, whatever its len
     });
   } finally {
     globalThis.orknux.session.store = store;
+    globalThis.orknux.http.request = door;
+  }
+});
+
+test('jira reads comments newest first: the latest ten on openIssue, the rest a page at a time', async () => {
+  const url = new URL(`../../plugins/jira/jira.js`, import.meta.url);
+  const { default: Jira } = await import(url.href);
+  const plugin = Object.create(Jira.prototype);
+  Object.defineProperty(plugin, 'settings', { value: Object.freeze({ jira: serverJira }) });
+  const fn = (name) => plugin.functions().find((one) => one.name === name);
+
+  const written = Array.from({ length: 12 }, (_, at) => ({
+    id: String(100 + at),
+    author: { displayName: at % 2 === 0 ? 'Alice' : 'Bob' },
+    created: `2026-11-${String(10 + at).padStart(2, '0')}T09:00:00.000+0000`,
+    updated: `2026-11-${String(10 + at).padStart(2, '0')}T09:00:00.000+0000`,
+    body: `comment ${at}`,
+  }));
+  const cloudBody = { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: 'from Cloud' }] }] };
+  const asked = [];
+  const door = globalThis.orknux.http.request;
+  globalThis.orknux.http.request = (what) => {
+    asked.push(what.url);
+    if (what.url.includes('/comment?')) {
+      // Oldest first, as a Jira ignoring orderBy would answer.
+      return { status: 200, headers: {}, body: '{}', json: { startAt: 5, total: 12, comments: [written[1], { ...written[0], body: cloudBody }] } };
+    }
+    return { status: 200, headers: {}, body: '{}', json: { key: 'OKO-3', fields: { summary: 's', comment: { total: 12, comments: written } } } };
+  };
+  try {
+    const opened = fn('openIssue').run('OKO-3');
+    assert.equal(opened.commentCount, 12);
+    assert.equal(opened.comments.length, 10);
+    assert.deepEqual(opened.comments.map((one) => one.id).slice(0, 2), ['111', '110']);
+    assert.deepEqual(opened.comments[0], {
+      id: '111', author: 'Bob', created: '2026-11-21T09:00:00.000+0000', updated: '2026-11-21T09:00:00.000+0000',
+      text: 'comment 11', url: 'https://jira.example.com/browse/OKO-3?focusedCommentId=111',
+    });
+
+    const page = fn('comments').run('OKO-3', 2, 5);
+    assert.equal(asked.at(-1), 'https://jira.example.com/rest/api/2/issue/OKO-3/comment?startAt=5&maxResults=2&orderBy=-created');
+    assert.deepEqual(page.comments.map((one) => one.id), ['101', '100'], 'newest first whatever Jira sent');
+    assert.equal(page.comments[1].text, 'from Cloud');
+    assert.equal(page.total, 12);
+    assert.equal(page.nextStartAt, 7);
+
+    fn('comments').run('OKO-3', 500, -1);
+    assert.match(asked.at(-1), /startAt=0&maxResults=100&/);
+    assert.throws(() => fn('comments').run(' ', 20, 0), /no issue key to read comments from/);
+  } finally {
     globalThis.orknux.http.request = door;
   }
 });
