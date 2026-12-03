@@ -2347,7 +2347,7 @@ test('the jira plugin declares what the server would accept', async () => {
   );
   assert.deepEqual(
     inspected.tools.map((declared) => declared.name),
-    ['search', 'openIssue', 'comment', 'attach', 'attachBase64', 'transition', 'assign', 'form', 'createIssue', 'updateIssue', 'link', 'rank', 'groupMembers', 'userInfo', 'timeLogged'],
+    ['search', 'openIssue', 'comment', 'attach', 'attachBase64', 'readAttachment', 'transition', 'assign', 'form', 'createIssue', 'updateIssue', 'link', 'rank', 'groupMembers', 'userInfo', 'timeLogged'],
   );
   /* The project's own fields ride in a map, optional and empty by default, last. */
   const create = inspected.functions.find((declared) => declared.name === 'createIssue');
@@ -2361,10 +2361,10 @@ test('the jira plugin declares what the server would accept', async () => {
    */
   assert.deepEqual(
     inspected.objects.map((shape) => shape.name),
-    ['Search', 'Comment', 'Attached', 'Moved', 'Assigned', 'Raised', 'Link', 'Worklog', 'LoggedDay', 'TimeLogged', 'Person', 'UserInfo', 'Members', 'Linked', 'Ranked', 'Updated', 'Field', 'Form', 'Issue'],
+    ['Search', 'Comment', 'Attached', 'Attachment', 'AttachmentContent', 'Moved', 'Assigned', 'Raised', 'Link', 'Worklog', 'LoggedDay', 'TimeLogged', 'Person', 'UserInfo', 'Members', 'Linked', 'Ranked', 'Updated', 'Field', 'Form', 'Issue'],
   );
   const issue = inspected.objects.find((shape) => shape.name === 'Issue');
-  assert.equal(issue.properties.length, 14);
+  assert.equal(issue.properties.length, 15);
   /* Links are a list of a declared shape, read from this issue's side. */
   const links = issue.properties.find((property) => property.name === 'links');
   assert.equal(links.kind, 'array');
@@ -2388,7 +2388,7 @@ test('the jira plugin declares what the server would accept', async () => {
   /* A proxy carries its function's own return, so the tools agree by construction. */
   assert.deepEqual(
     inspected.tools.map((one) => one.returnType),
-    ['Search', 'Issue', 'Comment', 'Attached', 'Attached', 'Moved', 'Assigned', 'Form', 'Raised', 'Updated', 'Linked', 'Ranked', 'Members', 'UserInfo', 'TimeLogged'],
+    ['Search', 'Issue', 'Comment', 'Attached', 'Attached', 'AttachmentContent', 'Moved', 'Assigned', 'Form', 'Raised', 'Updated', 'Linked', 'Ranked', 'Members', 'UserInfo', 'TimeLogged'],
   );
   /* `Search` holds the same shape `openIssue` answers, rather than a second one. */
   const search = inspected.objects.find((shape) => shape.name === 'Search');
@@ -2470,6 +2470,71 @@ test('jira attach sends what a key holds as one multipart file, whatever its len
   } finally {
     globalThis.orknux.session.store = store;
     globalThis.orknux.http.request = door;
+  }
+});
+
+test('jira readAttachment keeps a file under a key, newest of one name, and text as text', async () => {
+  const url = new URL(`../../plugins/jira/jira.js`, import.meta.url);
+  const { default: Jira } = await import(url.href);
+  const plugin = Object.create(Jira.prototype);
+  Object.defineProperty(plugin, 'settings', { value: Object.freeze({ jira: serverJira }) });
+  const tool = plugin.tools().find((one) => one.name === 'readAttachment');
+
+  const picture = Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2, 3]);
+  const log = 'line one\nżółw\n';
+  const files = [
+    { id: '10', filename: 'shot.png', mimeType: 'image/png', created: '2026-01-01T10:00:00.000+0000', content: 'https://jira.example.com/secure/attachment/10/shot.png' },
+    { id: '11', filename: 'shot.png', mimeType: 'image/png', created: '2026-02-01T10:00:00.000+0000', content: 'https://jira.example.com/secure/attachment/11/shot.png' },
+    { id: '12', filename: 'build.log', mimeType: 'text/plain', created: '2026-01-05T10:00:00.000+0000', content: 'https://jira.example.com/secure/attachment/12/build.log' },
+  ];
+  const put = new Map();
+  const store = globalThis.orknux.session.store;
+  globalThis.orknux.session.store = { put: (key, value, kind) => { put.set(key, { value, kind }); return { ok: true }; }, get: () => null, kind: () => null };
+  const door = globalThis.orknux.http.request;
+  const fetch = globalThis.orknux.http.download;
+  const decode = globalThis.orknux.encoding.decodeBase64;
+  const asked = [];
+  const downloads = [];
+  globalThis.orknux.http.request = (what) => {
+    asked.push(what);
+    return { status: 200, headers: {}, body: '{}', json: { key: 'OKO-9', fields: { attachment: files } } };
+  };
+  globalThis.orknux.http.download = (address, headers) => {
+    downloads.push({ address, headers });
+    const bytes = address.endsWith('build.log') ? Buffer.from(log, 'utf8') : picture;
+    return { status: 200, headers: {}, base64: bytes.toString('base64'), size: bytes.length, contentType: null };
+  };
+  globalThis.orknux.encoding.decodeBase64 = (base64) => ({ text: Buffer.from(base64, 'base64').toString('utf8') });
+  try {
+    const shot = tool.run('OKO-9', 'SHOT.png');
+    assert.equal(asked[0].url, 'https://jira.example.com/rest/api/2/issue/OKO-9?fields=attachment');
+    assert.equal(downloads[0].address, 'https://jira.example.com/secure/attachment/11/shot.png', 'the newer of two of one name');
+    assert.equal(downloads[0].headers.Authorization, 'Bearer t');
+    assert.equal(downloads[0].headers.accept, '*/*');
+    assert.deepEqual(shot, {
+      id: '11', filename: 'shot.png', mimeType: 'image/png', size: picture.length,
+      contentKey: 'jira.attachment.11', text: null, truncated: false, base64: null, issue: 'https://jira.example.com/browse/OKO-9',
+    });
+    assert.deepEqual(put.get('jira.attachment.11'), { value: picture.toString('base64'), kind: { contentType: 'image/png', binary: true } });
+
+    const read = tool.run('OKO-9', '12');
+    assert.equal(read.text, log);
+    assert.deepEqual(put.get('jira.attachment.12'), { value: log, kind: { contentType: 'text/plain', binary: false } });
+
+    /* Outside a session the key is empty, and the bytes are all there is. */
+    globalThis.orknux.session.store = { put: () => ({ error: 'no session store here' }), get: () => null, kind: () => null };
+    const loose = tool.run('OKO-9', 'shot.png');
+    assert.equal(loose.contentKey, '');
+    assert.equal(loose.base64, picture.toString('base64'));
+    assert.equal(tool.run('OKO-9', 'build.log').base64, null, 'text is answered as text');
+
+    assert.throws(() => tool.run('OKO-9', 'missing.txt'), /OKO-9 has no attachment missing.txt: it has shot.png, shot.png, build.log/);
+    assert.throws(() => tool.run('OKO-9', ''), /say which attachment/);
+  } finally {
+    globalThis.orknux.session.store = store;
+    globalThis.orknux.http.request = door;
+    globalThis.orknux.http.download = fetch;
+    globalThis.orknux.encoding.decodeBase64 = decode;
   }
 });
 

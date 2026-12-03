@@ -565,6 +565,7 @@ function listed(issue, site) {
     labels: at(fields, 'labels') ?? [],
     resolution: at(at(fields, 'resolution'), 'name'),
     links: (at(fields, 'issuelinks') ?? []).map(linked).filter((one) => one !== null),
+    attachments: attachmentsOf(fields),
   };
 }
 
@@ -742,6 +743,116 @@ function heldUnder(contentKey) {
   return { base64: held, contentType: kind?.contentType ?? null };
 }
 
+/** What counts as text when an attachment is read: answered as itself rather than only as a key. */
+function isTextual(contentType) {
+  const kind = String(contentType ?? '').split(';')[0].trim().toLowerCase();
+  return (
+    kind.startsWith('text/') ||
+    /^application\/(json|xml|yaml|x-yaml|csv|javascript|x-sh|sql)$/.test(kind) ||
+    kind.endsWith('+json') ||
+    kind.endsWith('+xml')
+  );
+}
+
+/** How much of a text attachment an answer carries; the whole of it stays under the key. */
+const TEXT_READ = 50000;
+
+/** The issue's attachments as `Attachment`s - what `fields.attachment` holds. */
+function attachmentsOf(fields) {
+  const held = at(fields, 'attachment');
+  return (Array.isArray(held) ? held : []).map((one) => ({
+    id: at(one, 'id'),
+    filename: at(one, 'filename'),
+    mimeType: at(one, 'mimeType'),
+    size: at(one, 'size'),
+    created: at(one, 'created'),
+    author: at(at(one, 'author'), 'displayName'),
+  }));
+}
+
+/**
+ * One attachment off an issue, kept in the session under a key.
+ *
+ * Asked for by the issue and by its id or filename, because the filename is
+ * what a comment shows it by (`!flow.png!`) and so what a person names. Two
+ * files of one name - an upload repeated - answer the newest, which is the one
+ * a comment's picture shows. The key is what any tool that uploads or looks at
+ * a file takes, so reading a log off one ticket and attaching it to another,
+ * or a screenshot to `picture_view`, never means the bytes being typed out.
+ * Text comes back as itself as well, since a log or a CSV is read to be read.
+ */
+function readAttachment(settings, key, wanted) {
+  const named = typeof key === 'string' ? key.trim() : '';
+  const asked = typeof wanted === 'string' ? wanted.trim() : String(wanted ?? '').trim();
+  if (named.length === 0) {
+    throw new Error('there is no issue key to read an attachment from');
+  }
+  if (asked.length === 0) {
+    throw new Error('say which attachment: its id or its filename, as jira_openIssue lists them');
+  }
+
+  const issue = call(settings, { path: `/rest/api/2/issue/${encodeURIComponent(named)}?fields=attachment` });
+  const files = at(at(issue, 'fields'), 'attachment');
+  const all = Array.isArray(files) ? files : [];
+  const byId = all.filter((one) => String(at(one, 'id')) === asked);
+  const byName = all
+    .filter((one) => String(at(one, 'filename') ?? '').toLowerCase() === asked.toLowerCase())
+    .sort((a, b) => String(at(b, 'created') ?? '').localeCompare(String(at(a, 'created') ?? '')));
+  const file = byId[0] ?? byName[0] ?? null;
+  if (file === null) {
+    const there = all.map((one) => at(one, 'filename')).filter((one) => typeof one === 'string');
+    throw new Error(
+      `${named} has no attachment ${asked}: ` +
+        (there.length > 0 ? `it has ${there.join(', ')}` : 'it has no attachments at all'),
+    );
+  }
+
+  const content = at(file, 'content');
+  if (typeof content !== 'string' || content.length === 0) {
+    throw new Error(`Jira gave no address for the content of ${at(file, 'filename')}`);
+  }
+  // Any type: the content address answers the file itself, and a json-only accept is refused on some.
+  const fetched = orknux.http.download(content, Object.assign(headers(settings), { accept: '*/*' }));
+  if (fetched.error !== undefined) {
+    throw new Error(`could not read ${at(file, 'filename')} from Jira: ${fetched.error}`);
+  }
+  if (fetched.status >= 400) {
+    throw new Error(`Jira answered ${fetched.status} for the content of ${at(file, 'filename')}`);
+  }
+
+  const contentType = at(file, 'mimeType') ?? fetched.contentType ?? contentTypeOf(String(at(file, 'filename') ?? ''));
+  let text = null;
+  if (isTextual(contentType)) {
+    const decoded = orknux.encoding.decodeBase64(fetched.base64);
+    if (decoded.error === undefined) text = decoded.text;
+  }
+
+  const storeKey = `jira.attachment.${String(at(file, 'id')).replace(/[^A-Za-z0-9]/g, '')}`;
+  const kept =
+    text !== null
+      ? orknux.session.store.put(storeKey, text, { contentType: contentType, binary: false })
+      : orknux.session.store.put(storeKey, fetched.base64, { contentType: contentType, binary: true });
+  if (kept.error !== undefined && !/no session store here/.test(String(kept.error))) {
+    throw new Error(
+      `read ${at(file, 'filename')}, but could not keep it in this session: ${kept.error}. ` +
+        'An administrator can raise Session Value Size under Admin -> Settings.',
+    );
+  }
+
+  return {
+    id: at(file, 'id'),
+    filename: at(file, 'filename'),
+    mimeType: contentType,
+    size: fetched.size,
+    contentKey: kept.error === undefined ? storeKey : '',
+    text: text === null ? null : text.slice(0, TEXT_READ),
+    truncated: text !== null && text.length > TEXT_READ,
+    // Only where there was nowhere to keep it - an MCP call has no session - and so they are all there is.
+    base64: kept.error !== undefined && text === null ? fetched.base64 : null,
+    issue: `${root(settings)}/browse/${named}`,
+  };
+}
+
 export default class Jira extends OrknuxPlugin {
 
   id() {
@@ -849,6 +960,43 @@ export default class Jira extends OrknuxPlugin {
           { name: 'filename', kind: 'string', description: 'Its name on the issue, which a comment shows it by.' },
           { name: 'size', kind: 'number', description: 'In bytes.' },
           { name: 'url', kind: 'string', description: 'Where its content is, for somebody signed in to Jira.' },
+          { name: 'issue', kind: 'string', description: 'The link for a person to open the issue.' },
+        ],
+      }),
+
+      new OrknuxObject({
+        name: 'Attachment',
+        description: 'A file on an issue, as openIssue lists it.',
+        properties: [
+          { name: 'id', kind: 'string', description: 'What Jira calls it; readAttachment takes it.' },
+          { name: 'filename', kind: 'string', description: 'Its name on the issue; readAttachment takes this too.' },
+          { name: 'mimeType', kind: 'string', description: 'What Jira says it is.' },
+          { name: 'size', kind: 'number', description: 'In bytes.' },
+          { name: 'created', kind: 'string', description: 'ISO 8601, when it was attached.' },
+          { name: 'author', kind: 'string', description: 'Display name of whoever attached it.' },
+        ],
+      }),
+
+      new OrknuxObject({
+        name: 'AttachmentContent',
+        description: 'One attachment read off an issue: kept under a key, and its text where it is text.',
+        properties: [
+          { name: 'id', kind: 'string', description: 'What Jira calls it.' },
+          { name: 'filename', kind: 'string', description: 'Its name on the issue.' },
+          { name: 'mimeType', kind: 'string', description: 'What it is.' },
+          { name: 'size', kind: 'number', description: 'In bytes.' },
+          {
+            name: 'contentKey',
+            kind: 'string',
+            description: 'Where the session keeps it: what any tool that attaches, uploads or looks at a file takes. Empty outside a session.',
+          },
+          { name: 'text', kind: 'string', description: 'The content, for a text file - a log, a CSV, JSON. Null for anything else.' },
+          { name: 'truncated', kind: 'boolean', description: 'Whether text was cut short; the whole file is still under contentKey.' },
+          {
+            name: 'base64',
+            kind: 'string',
+            description: 'The bytes, only where there was no session to keep them in and the file is not text. Null otherwise.',
+          },
           { name: 'issue', kind: 'string', description: 'The link for a person to open the issue.' },
         ],
       }),
@@ -1066,6 +1214,12 @@ export default class Jira extends OrknuxPlugin {
             kind: 'array',
             of: 'Link',
             description: 'What this issue is linked to - blocks, depends on, relates to. Empty from a search.',
+          },
+          {
+            name: 'attachments',
+            kind: 'array',
+            of: 'Attachment',
+            description: 'The files on it - jira_readAttachment reads one by its id or filename. Empty from a search.',
           },
           { name: 'created', kind: 'string', description: 'ISO 8601, as Jira gives it.' },
           { name: 'updated', kind: 'string', description: 'ISO 8601. What "recently touched" is read off.' },
@@ -1292,6 +1446,11 @@ After \`jira_attach\` has put a file on the issue, \`!flow.png!\` shows a
 picture inline and \`[^report.pdf]\` links to an attached file, by its
 filename, on Server and Data Center. The file is in the issue's attachments
 either way.
+
+The other way, \`jira_readAttachment\` reads a file already on an issue - by
+the id or filename \`jira_openIssue\` lists under \`attachments\` - and answers
+a \`contentKey\`. Hand that key on, to attach it elsewhere or to look at a
+picture; never copy the bytes.
 
 ## Escaping
 
@@ -1673,6 +1832,20 @@ in use, its entries appear here too, but its approval state does not.`,
             typeof contentType === 'string' && contentType.trim().length > 0 ? contentType.trim() : null,
             typeof base64 === 'string' ? base64 : '',
           ),
+      }),
+      new OrknuxTool({
+        name: 'readAttachment',
+        description:
+          'Reads one file attached to an issue - a log, a screenshot, a PDF. Pass the key (PROJ-123) and ' +
+          'the attachment\'s id or filename, as jira_openIssue lists them under attachments; of two with ' +
+          'one filename the newest is read. Answers the file\'s contentKey, which any tool that attaches, ' +
+          'uploads or looks at a file takes - never copy the bytes - and, for a text file, its text.',
+        params: [
+          { name: 'key', type: 'string' },
+          { name: 'attachment', type: 'string' },
+        ],
+        returnType: 'AttachmentContent',
+        run: (key, attachment) => readAttachment(this.settings, key, attachment),
       }),
       new OrknuxFunctionTool({ function: 'transition' }),
       new OrknuxFunctionTool({ function: 'assign' }),
