@@ -329,6 +329,43 @@ connectionTypes() {
   capabilities, and answers `{ ok, message }`; a throw is a failed check whose
   message is the reason.
 
+### Presets of a built-in kind
+
+A plugin whose service speaks a protocol the server already has - mail, over
+SMTP and IMAP - declares a **preset** instead of a kind of its own: the built-in
+kind it fills in, and the provider's server.
+
+```js
+connectionTypes() {
+  return [{
+    name: 'gmail_smtp',
+    label: 'Gmail (send)',
+    basedOn: 'SMTP',
+    preset: { url: 'smtp.gmail.com', smtpPort: 587, smtpSecurity: 'STARTTLS' },
+    guide: 'Google takes an **app password** here…',
+  }];
+}
+```
+
+Add Connection offers it under its label; choosing it opens the built-in
+kind's own form with the preset filled in and the guide beside it, so only the
+account and its password are typed. What is saved is an ordinary SMTP or IMAP
+connection - `orknux.mail.send`, the mail action and an agent's `mail_list` all
+take it - that remembers which preset it came from, so the list shows the label.
+
+- `basedOn` is `'SMTP'` or `'IMAP'` (`PRESET_FIELDS`); nothing else takes a
+  preset.
+- `preset` fills in the built-in form's own fields: `url` (the host - fixed,
+  shown and not typed), `smtpPort`, `smtpSecurity` (`'NONE'`, `'STARTTLS'` or
+  `'TLS'`) and, for IMAP, `mailFolder` - the last three where the form starts,
+  and editable. Never the account: a user name, a from-address or any
+  credential is refused when the plugin is loaded.
+- A preset takes none of what only a kind of HTTP host has - `urlPlaceholder`,
+  `defaultUrl`, `fields`, `check`, `clientCertificate` - and a `connection`
+  parameter names the built-in kind, `connectionType: 'SMTP'`, never the preset.
+- A server that predates presets reads one as a kind of HTTP host wearing its
+  label, so a plugin declaring one says which server it needs.
+
 ## Permissions
 
 The sandbox hands out very little JavaScript, on purpose, and a bundle written

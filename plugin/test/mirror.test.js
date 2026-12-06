@@ -114,6 +114,20 @@ test('every optional field a plugin may declare survives being inspected', async
       clientCertificate: true,
       fields: [{ name: 'tenant', label: 'Tenant', description: 'Whose data.', placeholder: 'acme' }],
     },
+    /* A preset of a built-in kind: what it is based on, and what it fills in, as declared. */
+    {
+      name: 'mail',
+      label: "A provider's mail",
+      description: null,
+      urlPlaceholder: null,
+      defaultUrl: null,
+      guide: null,
+      checks: false,
+      clientCertificate: false,
+      fields: null,
+      basedOn: 'SMTP',
+      preset: { url: 'smtp.example.com', smtpPort: 587, smtpSecurity: 'STARTTLS' },
+    },
   ]);
   assert.equal(seen.parameters.find((one) => one.name === 'host').connectionType, 'server');
 });

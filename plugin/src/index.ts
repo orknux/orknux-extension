@@ -48,6 +48,9 @@ export {
   MAX_ACTION_PARAMETERS,
   MAX_CONNECTION_GUIDE_CHARS,
   MAX_CONNECTION_TYPES,
+  MAIL_SECURITIES,
+  PRESET_CREDENTIALS,
+  PRESET_FIELDS,
   MAX_FUNCTIONS,
   MAX_LIBRARIES,
   MAX_LIBRARY_PATH_LENGTH,
@@ -72,6 +75,7 @@ export {
   TYPE_BASES,
   VALUE_TYPES,
 } from './limits.js';
+export type { OrknuxPresetBase } from './limits.js';
 
 export type {
   OrknuxActionContext,
@@ -85,6 +89,7 @@ export type {
   OrknuxBinaryResponse,
   OrknuxConnectionAuthType,
   OrknuxConnectionTypeDeclaration,
+  OrknuxConnectionPreset,
   OrknuxConnectionCheck,
   OrknuxCapability,
   OrknuxConnectionHandle,

@@ -424,7 +424,24 @@ function readConnectionType(declared: Record<string, unknown>): DeclaredConnecti
     checks: typeof declared['check'] === 'function',
     clientCertificate: declared['clientCertificate'] === true,
     fields: readConnectionFields(declared, name),
+    // Only where declared, so a kind of HTTP host reads exactly as it did before presets.
+    ...(text(declared, 'basedOn') === undefined ? {} : { basedOn: text(declared, 'basedOn') }),
+    ...(declared['preset'] === undefined || declared['preset'] === null ? {} : { preset: readPreset(declared, name) }),
   };
+}
+
+/** A preset's values, read as the loader reads them: an object of text, whole numbers and booleans. */
+function readPreset(declared: Record<string, unknown>, kind: string): Record<string, unknown> {
+  const preset = declared['preset'];
+  if (typeof preset !== 'object' || preset === null || Array.isArray(preset)) {
+    refuse(`the connection type ${kind} has a preset that is not an object`);
+  }
+  for (const [key, value] of Object.entries(preset as Record<string, unknown>)) {
+    if (typeof value !== 'string' && typeof value !== 'boolean' && !Number.isInteger(value)) {
+      refuse(`the connection type ${kind} presets ${key} to something that is not text, a whole number or true or false`);
+    }
+  }
+  return { ...(preset as Record<string, unknown>) };
 }
 
 /** A connection type's fields, read as the loader reads them: each with a name and a label. */

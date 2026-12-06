@@ -528,6 +528,53 @@ test('and not one it does not, which is named among the kinds it could have been
   ]);
 });
 
+/*
+ * A preset of a built-in kind: Gmail's server filled into an SMTP connection.
+ * The rules are the upload's, from `PluginDeclarations.presetOf`.
+ */
+test('a preset of SMTP or IMAP with its server filled in is accepted', () => {
+  assert.deepEqual(
+    validateConnectionTypes([
+      { name: 'gmail_smtp', label: 'Gmail (send)', basedOn: 'SMTP', preset: { url: 'smtp.gmail.com', smtpPort: 587, smtpSecurity: 'STARTTLS' } },
+      { name: 'gmail_imap', label: 'Gmail (inbox)', basedOn: 'imap', preset: { url: 'imap.gmail.com', smtpPort: 993, smtpSecurity: 'tls', mailFolder: '[Gmail]/All Mail' } },
+      { name: 'bare', label: 'Bare', basedOn: 'SMTP' },
+    ]),
+    [],
+  );
+});
+
+test('a preset of a kind that takes none, or holding what its kind has not got, is refused in the upload\'s words', () => {
+  const problems = validateConnectionTypes([
+    { name: 'hook', label: 'Hook', basedOn: 'HTTP' },
+    { name: 'a', label: 'A', basedOn: 'SMTP', preset: { url: 'smtp.gmail.com', secret: 'hunter2' } },
+    { name: 'b', label: 'B', basedOn: 'SMTP', preset: { smtpUsername: 'me@gmail.com' } },
+    { name: 'c', label: 'C', basedOn: 'SMTP', preset: { smtpSecurity: 'SSL', smtpPort: 70000 } },
+    { name: 'd', label: 'D', preset: { url: 'smtp.gmail.com' } },
+    { name: 'e', label: 'E', basedOn: 'SMTP', defaultUrl: 'https://x.example', fields: [{ name: 'f', label: 'F' }] },
+    { name: 'f', label: 'F', basedOn: 'SMTP', preset: { url: 'smtp gmail com' } },
+  ]);
+  assert.deepEqual(problems.map((one) => one.message), [
+    'the connection type hook is based on HTTP, and a preset can be based on SMTP or IMAP',
+    'the connection type a presets secret, and a preset may not hold a credential: the password is typed by whoever adds the connection',
+    'the connection type b presets smtpUsername, which is not a field of SMTP a preset may fill in; it may fill in url, smtpPort, smtpSecurity',
+    'the connection type c presets smtpSecurity to SSL, and it is one of NONE, STARTTLS, TLS',
+    'the connection type c presets smtpPort to 70000, which is not a port',
+    'the connection type d has a preset but no basedOn, so there is no kind of connection to fill it into',
+    'the connection type e is a preset of SMTP, which has no defaultUrl, fields; those belong to a kind of HTTP host',
+    'the connection type f presets url to something that is not usable: smtp gmail com',
+  ]);
+});
+
+test('a parameter names the built-in kind a preset makes, not the preset', () => {
+  const problems = validateParameters(
+    [{ name: 'gmail', type: 'connection', connectionType: 'gmail_smtp' }],
+    [{ name: 'gmail_smtp', label: 'Gmail (send)', basedOn: 'SMTP' }],
+  );
+  assert.deepEqual(problems.map((one) => one.message), [
+    'the parameter gmail is a connection but does not say which kind. It has to name one of SLACK, SMTP, HTTP.',
+  ]);
+});
+
 test('a kind of host needs a usable name, declared once, and a label', () => {
   const problems = validateConnectionTypes([
     { name: 'a server', label: 'Server' },

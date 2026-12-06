@@ -187,6 +187,32 @@ export const MAX_CONNECTION_GUIDE_CHARS = 4000;
 export const MAX_CONNECTION_FIELDS = 8;
 
 /**
+ * The built-in kinds a connection type may be a preset of, and the fields a
+ * preset of each may fill in: where the provider's server is and how it is
+ * reached, and for a mailbox which folder is read - never whose account it is.
+ * `PRESET_FIELDS` in `PluginDeclarations`, in the same order.
+ */
+export const PRESET_FIELDS = {
+  SMTP: ['url', 'smtpPort', 'smtpSecurity'],
+  IMAP: ['url', 'smtpPort', 'smtpSecurity', 'mailFolder'],
+} as const;
+
+/** The built-in kinds a preset may be based on. */
+export type OrknuxPresetBase = keyof typeof PRESET_FIELDS;
+
+/**
+ * What a preset may never fill in, named so the refusal says why rather than
+ * only that. `PRESET_CREDENTIALS` in `PluginDeclarations`.
+ */
+export const PRESET_CREDENTIALS: readonly string[] = [
+  'secret', 'secretVariableId', 'appToken', 'appTokenVariableId', 'userToken', 'userTokenVariableId',
+  'clientKey', 'clientKeyVariableId', 'clientKeyPassword', 'clientKeyPasswordVariableId', 'password',
+];
+
+/** How a mail connection's session is secured. `MailSecurity` in orknux-server. */
+export const MAIL_SECURITIES = ['NONE', 'STARTTLS', 'TLS'] as const;
+
+/**
  * Workflow actions a plugin may declare. Every one is a row in the editor's
  * action picker for every workspace, and a plugin offering more than this is a
  * menu rather than a plugin. `MAX_ACTIONS` in `PluginRunner`.

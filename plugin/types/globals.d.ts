@@ -1415,6 +1415,18 @@ interface OrknuxConnectionType {
    * it; a throw is a failed check with its message as the reason.
    */
   check?: (connection: OrknuxConnection<ConnectionType>) => { ok: boolean; message?: string };
+  /**
+   * Makes this a preset of a built-in kind rather than a kind of HTTP host:
+   * Add Connection offers it under its label, opens that kind's own form with
+   * `preset` filled in, and saves an ordinary connection of that kind.
+   */
+  basedOn?: 'SMTP' | 'IMAP';
+  /**
+   * What a preset fills in - the server, never the account: `url` (the host,
+   * fixed by the preset), `smtpPort`, `smtpSecurity` ('NONE' | 'STARTTLS' |
+   * 'TLS') and, for IMAP, `mailFolder`. A credential is refused.
+   */
+  preset?: { url?: string; smtpPort?: number; smtpSecurity?: 'NONE' | 'STARTTLS' | 'TLS'; mailFolder?: string };
 }
 
 /**

@@ -11,6 +11,9 @@ import {
   MAX_CONNECTION_GUIDE_CHARS,
   MAX_CONNECTION_FIELDS,
   MAX_CONNECTION_TYPES,
+  MAIL_SECURITIES,
+  PRESET_CREDENTIALS,
+  PRESET_FIELDS,
   MAX_FUNCTIONS,
   MAX_LIBRARIES,
   MAX_LIBRARY_PATH_LENGTH,
@@ -160,6 +163,10 @@ export interface DeclaredConnectionType {
   fields?: { name: string; label: string; description?: string | null; placeholder?: string | null }[] | null;
   /** The `check` itself, where a declaration is handed over as written rather than inspected. */
   check?: unknown;
+  /** The built-in kind it is a preset of, where it is one: SMTP or IMAP. */
+  basedOn?: string | null;
+  /** The values that preset fills in, by the built-in kind's field names. */
+  preset?: Record<string, unknown> | null;
 }
 
 /** One instruction set a plugin brings, as it reaches the loader. */
@@ -336,6 +343,7 @@ export function validateConnectionTypes(declared: DeclaredConnectionType[]): Pro
     if (kind.check !== undefined && typeof kind.check !== 'function') {
       refuse(`the connection type ${name} has a check that is not a function`);
     }
+    validatePreset(name, kind, refuse);
     const fields = kind.fields ?? [];
     if (!Array.isArray(fields)) {
       refuse(`the connection type ${name} has fields that are not an array`);
@@ -359,6 +367,81 @@ export function validateConnectionTypes(declared: DeclaredConnectionType[]): Pro
     }
   }
   return problems;
+}
+
+/**
+ * A preset of a built-in kind, held to what the loader holds it to - the
+ * wording is `PluginDeclarations.presetOf`'s. Only SMTP and IMAP take one, only
+ * their server's fields, never a credential, and nothing only an HTTP host has.
+ */
+function validatePreset(name: string, kind: DeclaredConnectionType, refuse: (message: string) => void): void {
+  const named = typeof kind.basedOn === 'string' ? kind.basedOn.trim() : '';
+  const preset = kind.preset ?? null;
+  if (named === '') {
+    if (preset !== null) {
+      refuse(`the connection type ${name} has a preset but no basedOn, so there is no kind of connection to fill it into`);
+    }
+    return;
+  }
+  const bases = Object.keys(PRESET_FIELDS) as (keyof typeof PRESET_FIELDS)[];
+  const basedOn = bases.find((one) => one === named.toUpperCase());
+  if (basedOn === undefined) {
+    refuse(`the connection type ${name} is based on ${named}, and a preset can be based on ${bases.join(' or ')}`);
+    return;
+  }
+  const httpOnly = [
+    kind.urlPlaceholder ? 'urlPlaceholder' : null,
+    kind.defaultUrl ? 'defaultUrl' : null,
+    (kind.fields ?? []).length > 0 ? 'fields' : null,
+    kind.checks === true || typeof kind.check === 'function' ? 'check' : null,
+    kind.clientCertificate === true ? 'clientCertificate' : null,
+  ].filter((one) => one !== null);
+  if (httpOnly.length > 0) {
+    refuse(
+      `the connection type ${name} is a preset of ${basedOn}, which has no ${httpOnly.join(', ')}; ` +
+        'those belong to a kind of HTTP host',
+    );
+  }
+  if (preset === null) return;
+  if (typeof preset !== 'object' || Array.isArray(preset)) {
+    refuse(`the connection type ${name} has a preset that is not an object`);
+    return;
+  }
+  const allowed: readonly string[] = PRESET_FIELDS[basedOn];
+  for (const [key, value] of Object.entries(preset)) {
+    if (PRESET_CREDENTIALS.includes(key)) {
+      refuse(
+        `the connection type ${name} presets ${key}, and a preset may not hold a credential: ` +
+          'the password is typed by whoever adds the connection',
+      );
+      continue;
+    }
+    if (!allowed.includes(key)) {
+      refuse(
+        `the connection type ${name} presets ${key}, which is not a field of ${basedOn} a preset may fill in; ` +
+          `it may fill in ${allowed.join(', ')}`,
+      );
+      continue;
+    }
+    if (key === 'smtpPort') {
+      if (!Number.isInteger(value) || (value as number) < 1 || (value as number) > 65535) {
+        refuse(`the connection type ${name} presets smtpPort to ${String(value)}, which is not a port`);
+      }
+    } else if (key === 'smtpSecurity') {
+      const wanted = typeof value === 'string' ? value.trim().toUpperCase() : '';
+      if (!(MAIL_SECURITIES as readonly string[]).includes(wanted)) {
+        refuse(`the connection type ${name} presets smtpSecurity to ${String(value)}, and it is one of ${MAIL_SECURITIES.join(', ')}`);
+      }
+    } else {
+      const text = typeof value === 'string' ? value.trim() : '';
+      if (text === '') {
+        refuse(`the connection type ${name} presets ${key} to something that is not text`);
+      } else if (text.length > 255 || (key === 'url' && /\s/.test(text))) {
+        // A host name has no spaces in it; a folder may - `[Gmail]/All Mail`.
+        refuse(`the connection type ${name} presets ${key} to something that is not usable: ${text}`);
+      }
+    }
+  }
 }
 
 /**
@@ -984,7 +1067,9 @@ export function validateParameters(
   declared: DeclaredParameter[],
   ownKinds: readonly DeclaredConnectionType[] = [],
 ): Problem[] {
+  // A preset makes a built-in kind's connection, so a parameter names that kind - SMTP - and not the preset.
   const own = ownKinds
+    .filter((kind) => typeof kind?.basedOn !== 'string' || kind.basedOn.trim() === '')
     .map((kind) => (typeof kind?.name === 'string' ? kind.name.trim() : ''))
     .filter((name) => name.length > 0);
   const problems: Problem[] = [];

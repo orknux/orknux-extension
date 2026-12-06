@@ -65,6 +65,12 @@ export default class Declaring extends OrknuxPlugin {
         clientCertificate: true,
         check: () => ({ ok: true, message: 'It is a server' }),
       },
+      {
+        name: 'mail',
+        label: 'A provider\'s mail',
+        basedOn: 'SMTP',
+        preset: { url: 'smtp.example.com', smtpPort: 587, smtpSecurity: 'STARTTLS' },
+      },
     ];
   }
 

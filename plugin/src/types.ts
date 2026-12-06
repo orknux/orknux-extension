@@ -4,6 +4,8 @@ import type {
   CAPABILITIES,
   CONNECTION,
   CONNECTION_TYPES,
+  MAIL_SECURITIES,
+  OrknuxPresetBase,
   PARAMETER_TYPES,
   PERMISSIONS,
   VALUE_TYPES,
@@ -166,6 +168,39 @@ export interface OrknuxConnectionTypeDeclaration {
    * A server that predates it ignores it, and offers neither.
    */
   clientCertificate?: boolean;
+  /**
+   * Makes this a **preset of a built-in kind** rather than a kind of HTTP host:
+   * `'SMTP'` or `'IMAP'`. Add Connection offers it under `label`; choosing it
+   * opens that kind's own form with `preset` filled in and `guide` beside it,
+   * and what is saved is an ordinary connection of that kind - so everything
+   * that takes an SMTP connection, `orknux.mail.send` included, takes it. The
+   * connection remembers the preset, so the list shows `label`.
+   *
+   * A preset takes none of what only an HTTP host has - `urlPlaceholder`,
+   * `defaultUrl`, `fields`, `check`, `clientCertificate` - and a `connection`
+   * parameter names the built-in kind (`'SMTP'`), not the preset. A server that
+   * predates presets reads one as a kind of HTTP host wearing its label.
+   */
+  basedOn?: OrknuxPresetBase;
+  /** What a preset fills in; see {@link OrknuxConnectionPreset}. Only with `basedOn`. */
+  preset?: OrknuxConnectionPreset;
+}
+
+/**
+ * The values a preset of a built-in kind fills in, by the built-in form's own
+ * field names: where the provider's server is, never whose account it is. A
+ * user name, a from-address or any credential is refused when the plugin is
+ * loaded.
+ */
+export interface OrknuxConnectionPreset {
+  /** The mail server's host name - `smtp.gmail.com`. Fixed: the form shows it and the server writes it on every save. */
+  url?: string;
+  /** The port, 1 to 65535; where the form starts, and editable. */
+  smtpPort?: number;
+  /** How the session is secured: STARTTLS on 587, TLS from the first byte on 465 or 993. Editable. */
+  smtpSecurity?: (typeof MAIL_SECURITIES)[number];
+  /** For an IMAP preset, the folder it reads - `INBOX`. Editable. */
+  mailFolder?: string;
 }
 
 /** What a connection type's `check` answers: whether it is the host it claims, and a line saying so. */

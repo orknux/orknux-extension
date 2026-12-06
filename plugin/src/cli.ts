@@ -256,6 +256,13 @@ async function report(file: string): Promise<number> {
     process.stdout.write('\n  It declares these kinds of connection:\n');
     for (const kind of inspected.connectionTypes) {
       process.stdout.write(`    ${kind.label}  (${inspected.id}/${kind.name})\n`);
+      /* A preset is a built-in kind filled in, so what it fills in is the whole of what it is. */
+      if (typeof kind.basedOn === 'string' && kind.basedOn.trim() !== '') {
+        const values = Object.entries(kind.preset ?? {}).map(([key, value]) => `${key} ${String(value)}`);
+        process.stdout.write(
+          `        A preset of ${kind.basedOn.trim().toUpperCase()}${values.length > 0 ? `: ${values.join(', ')}` : ''}.\n`,
+        );
+      }
       if (kind.description !== null && kind.description !== undefined) {
         process.stdout.write(`        ${kind.description}\n`);
       }
