@@ -10,7 +10,7 @@
     "google"
   ],
   "summary": "Send mail from a Google account through Gmail's SMTP server - to, cc and bcc, text or HTML, files, and replies in their thread.",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "icon": "icon.svg",
   "descriptionPath": "README.md"
 }

@@ -6,10 +6,10 @@
  * The plugin never talks to Google. SMTP is not HTTP, so the request door
  * could not reach smtp.gmail.com even if it were granted; the server holds
  * Jakarta Mail and the account's app password, in an Email (SMTP) connection
- * of the workspace, and this hands it a connection and a message under
- * MAIL_SEND. What the plugin decides is what a mail says and who it is for -
- * never the server it leaves from or the address it leaves as, which are the
- * connection's.
+ * of the workspace - added as Gmail (send), the preset this declares - and
+ * this hands it a connection and a message under MAIL_SEND. What the plugin
+ * decides is what a mail says and who it is for - never the server it leaves
+ * from or the address it leaves as, which are the connection's.
  *
  * Google stopped taking an account's own password over SMTP: the connection
  * holds an app password, made at https://myaccount.google.com/apppasswords
@@ -56,8 +56,8 @@ function account(connection, settings) {
   const own = id(configured);
   if (own !== undefined && own !== null && String(own).trim().length > 0) return configured;
   throw new Error(
-    "no Gmail connection was given, and the Gmail plugin has none set: pass one of the workspace's Email (SMTP) " +
-      "connections to smtp.gmail.com, or choose one under Gmail on the workspace's Plugins page",
+    "no Gmail connection was given, and the Gmail plugin has none set: add one under Add Connection → Gmail (send), " +
+      "or pass any Email (SMTP) connection to smtp.gmail.com, or choose one under Gmail on the workspace's Plugins page",
   );
 }
 
@@ -205,9 +205,41 @@ const GMAIL = {
   type: 'connection',
   required: false,
   description:
-    'Which Gmail account to send as: an Email (SMTP) connection to smtp.gmail.com, holding an app password. ' +
+    'Which Gmail account to send as: a Gmail (send) connection - an Email (SMTP) one to smtp.gmail.com - holding an app password. ' +
     'Left out, the one chosen on the Gmail plugin\'s page.',
 };
+
+/** Beside the Gmail (send) form: the one thing about Gmail nobody guesses is the app password. */
+const SEND_GUIDE = [
+  'Google takes an **app password** here, not the account\'s own password.',
+  '',
+  '1. Turn on **2-Step Verification** for the account, if it is not on: ' +
+    '[myaccount.google.com/security](https://myaccount.google.com/security).',
+  '2. Make an app password at [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords) - ' +
+    'name it Orknux - and copy the 16 letters it shows once.',
+  '3. **Username** is your Google address, and **Password** the app password, spaces or not. **From Address** ' +
+    'is the same address unless you type one added under *Send mail as* in Gmail\'s settings.',
+  '',
+  'The server is filled in: smtp.gmail.com, port 587 with STARTTLS. Port 465 with TLS works too, where a ' +
+    'firewall lets only that out. **Test Connection** signs in without sending anything.',
+  '',
+  'Then choose this connection under **Gmail** on the workspace\'s **Plugins** page, and accept `MAIL_SEND`. ' +
+    'A Google Workspace account whose administrator turned app passwords off cannot sign in this way.',
+].join('\n');
+
+/** Beside the Gmail (inbox) form. */
+const INBOX_GUIDE = [
+  'Agents granted this connection read the mailbox with **mail_list** and **mail_read** - read only; nothing is ' +
+    'marked, moved or deleted - and the plugin\'s **gmail_reply** answers a mail in its thread.',
+  '',
+  '1. In Gmail, **Settings → See all settings → Forwarding and POP/IMAP**: make sure **IMAP access** is on.',
+  '2. An **app password**, as for sending - [myaccount.google.com/apppasswords](https://myaccount.google.com/apppasswords), ' +
+    'with 2-Step Verification on. One can serve both connections.',
+  '3. **Username** is your Google address, and **Password** the app password.',
+  '',
+  'The server is filled in: imap.gmail.com, port 993 with TLS. **Folder** starts at INBOX; `[Gmail]/All Mail` ' +
+    'reads everything, archived mail included.',
+].join('\n');
 
 const SENT_DESCRIPTION =
   'Answers the Message-ID it was sent with - what a reply to it names as inReplyTo - and who it went to.';
@@ -227,10 +259,11 @@ export default class Gmail extends OrknuxPlugin {
       new OrknuxParameter({
         name: 'gmail',
         description:
-          'The Gmail account mail goes out from when a call does not name one: an Email (SMTP) connection with ' +
-          'host smtp.gmail.com, port 465 and TLS (or 587 and STARTTLS), your Google address as both user name ' +
-          'and from-address, and an app password - Google no longer takes an account\'s own password over SMTP; ' +
-          'make one at myaccount.google.com/apppasswords with 2-Step Verification on.',
+          'The Gmail account mail goes out from when a call does not name one: a connection added as ' +
+          'Gmail (send), which fills in smtp.gmail.com and leaves your Google address and an app password to ' +
+          'type - Google no longer takes an account\'s own password over SMTP; make one at ' +
+          'myaccount.google.com/apppasswords with 2-Step Verification on. Any Email (SMTP) connection to ' +
+          'smtp.gmail.com does as well.',
         type: 'connection',
         connectionType: 'SMTP',
         required: false,
@@ -245,6 +278,35 @@ export default class Gmail extends OrknuxPlugin {
   capabilities() {
     // The server sends; the plugin says what.
     return ['MAIL_SEND'];
+  }
+
+  /*
+   * Gmail's two servers, as presets of the built-in kinds rather than kinds of
+   * our own: Add Connection offers "Gmail (send)" and "Gmail (inbox)", opens
+   * the ordinary SMTP or IMAP form with the server filled in, and saves an
+   * ordinary connection - so this plugin's own calls, the mail action and the
+   * mail_list and mail_read tools all take it. Only the account and its app
+   * password are left to type.
+   */
+  connectionTypes() {
+    return [
+      {
+        name: 'gmail_smtp',
+        label: 'Gmail (send)',
+        description: 'Send mail as a Google account, through smtp.gmail.com.',
+        basedOn: 'SMTP',
+        preset: { url: 'smtp.gmail.com', smtpPort: 587, smtpSecurity: 'STARTTLS' },
+        guide: SEND_GUIDE,
+      },
+      {
+        name: 'gmail_imap',
+        label: 'Gmail (inbox)',
+        description: 'Let agents read a Google account\'s mailbox, through imap.gmail.com.',
+        basedOn: 'IMAP',
+        preset: { url: 'imap.gmail.com', smtpPort: 993, smtpSecurity: 'TLS', mailFolder: 'INBOX' },
+        guide: INBOX_GUIDE,
+      },
+    ];
   }
 
   objects() {

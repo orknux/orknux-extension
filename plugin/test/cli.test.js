@@ -69,6 +69,14 @@ test('the report says a kind of connection brings a guide and a check', () => {
   assert.match(report, /With a setup guide of \d+ characters and a check that Test runs\./);
 });
 
+test('the report says what a preset of a built-in kind fills in', () => {
+  const report = checked(shipped('gmail'));
+
+  assert.match(report, /Gmail \(send\) {2}\(gmail\/gmail_smtp\)/);
+  assert.match(report, /A preset of SMTP: url smtp\.gmail\.com, smtpPort 587, smtpSecurity STARTTLS\./);
+  assert.match(report, /A preset of IMAP: url imap\.gmail\.com, smtpPort 993, smtpSecurity TLS, mailFolder INBOX\./);
+});
+
 test('the report names the skills a plugin brings, and what each is for', () => {
   const report = checked(shipped('github'));
 

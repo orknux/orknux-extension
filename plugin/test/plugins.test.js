@@ -6260,8 +6260,22 @@ test('the gmail plugin declares what the server would accept', async () => {
 
   assert.equal(inspected.id, 'gmail');
   assert.deepEqual(validate(inspected), []);
-  /* No kind of its own: the account is an Email (SMTP) connection, whose password the server keeps. */
-  assert.deepEqual(inspected.connectionTypes, []);
+  /*
+   * No kind of its own: two presets of the built-in kinds, so the account is an
+   * Email (SMTP) connection whose password the server keeps, with Gmail's
+   * server filled in - and never a credential or a user name in the preset.
+   */
+  assert.deepEqual(
+    inspected.connectionTypes.map((kind) => [kind.name, kind.label, kind.basedOn, kind.preset]),
+    [
+      ['gmail_smtp', 'Gmail (send)', 'SMTP', { url: 'smtp.gmail.com', smtpPort: 587, smtpSecurity: 'STARTTLS' }],
+      ['gmail_imap', 'Gmail (inbox)', 'IMAP', { url: 'imap.gmail.com', smtpPort: 993, smtpSecurity: 'TLS', mailFolder: 'INBOX' }],
+    ],
+  );
+  for (const kind of inspected.connectionTypes) {
+    assert.match(kind.guide, /app password/, `${kind.name}'s guide names the app password`);
+    assert.ok(kind.guide.length <= 4000, `${kind.name}'s guide fits the server's 4000`);
+  }
   assert.deepEqual(inspected.parameters.map((one) => [one.name, one.type, one.connectionType]), [['gmail', 'connection', 'SMTP']]);
   assert.match(inspected.parameters[0].description, /app password/);
   assert.deepEqual(inspected.permissions, []);
