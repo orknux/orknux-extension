@@ -1530,6 +1530,31 @@ export interface OrknuxHelpers {
   };
 
   /**
+   * Mail, sent by the server through one of the workspace's SMTP connections.
+   * The server speaks SMTP and keeps the password; a plugin is handed a handle
+   * to the connection and never its login.
+   */
+  mail: {
+    /**
+     * Sends one mail through an SMTP connection of the run's workspace, from
+     * that connection's address. Addresses are a list, or a string, each entry
+     * one or more addresses as a mail program writes them (`"Jane Doe"
+     * <jane@example.com>, bob@example.com`). `text`, `html` or both; with both,
+     * `text` is what a program showing no HTML shows. A file is `{ filename,
+     * contentType?, base64 }` or `{ filename, contentType?, text }`, all of them
+     * together within the plugin upload limit. `inReplyTo` and `references` are
+     * Message-IDs, and put the mail in the thread it answers. Needs
+     * `MAIL_SEND`, which a server before 1.4.14 does not know; a refusal is
+     * `{ error }`, in words, with `permanent` saying whether asking again could
+     * go differently.
+     */
+    send(
+      connection: { id: number | string } | number | string,
+      message: OrknuxMailMessage,
+    ): OrknuxMailSent;
+  };
+
+  /**
    * Not a capability, and never needed granting — nothing is reached by it. The
    * line crosses as text and the server decides where it goes; a level below
    * the installation's threshold costs one comparison and is dropped where it
@@ -1542,3 +1567,24 @@ export interface OrknuxHelpers {
     error(...parts: unknown[]): void;
   };
 }
+
+/** One mail, as `orknux.mail.send` takes it. */
+export type OrknuxMailMessage = {
+  to?: string | string[];
+  cc?: string | string[];
+  bcc?: string | string[];
+  subject: string;
+  text?: string;
+  html?: string;
+  replyTo?: string;
+  /** The name shown beside the connection's address; the address is the connection's. */
+  fromName?: string;
+  inReplyTo?: string;
+  references?: string | string[];
+  attachments?: Array<{ filename: string; contentType?: string; base64?: string; text?: string }>;
+};
+
+/** What `orknux.mail.send` answered: sent, with its Message-ID, or refused in words. */
+export type OrknuxMailSent =
+  | { messageId: string | null; to: string[]; cc: string[]; bcc: string[]; subject: string; attachments: number; error?: undefined }
+  | { error: string; permanent?: boolean; messageId?: undefined };

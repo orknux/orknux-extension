@@ -94,6 +94,8 @@ export type {
   OrknuxFunctionToolDeclaration,
   OrknuxFunctionToolInstance,
   OrknuxHelpers,
+  OrknuxMailMessage,
+  OrknuxMailSent,
   OrknuxObjectDeclaration,
   OrknuxObjectInstance,
   OrknuxParam,

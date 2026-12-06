@@ -52,7 +52,29 @@ type OrknuxCapability =
   | 'RENDER_PNG'
   | 'RENDER_PDF'
   | 'KAFKA_READ_METADATA'
-  | 'KAFKA_PRODUCE';
+  | 'KAFKA_PRODUCE'
+  | 'MAIL_SEND';
+
+/** One mail, as `orknux.mail.send` takes it. */
+type OrknuxMailMessage = {
+  to?: string | string[];
+  cc?: string | string[];
+  bcc?: string | string[];
+  subject: string;
+  text?: string;
+  html?: string;
+  replyTo?: string;
+  /** The name shown beside the connection's address; the address is the connection's. */
+  fromName?: string;
+  inReplyTo?: string;
+  references?: string | string[];
+  attachments?: Array<{ filename: string; contentType?: string; base64?: string; text?: string }>;
+};
+
+/** What `orknux.mail.send` answered: sent, with its Message-ID, or refused in words. */
+type OrknuxMailSent =
+  | { messageId: string | null; to: string[]; cc: string[]; bcc: string[]; subject: string; attachments: number; error?: undefined }
+  | { error: string; permanent?: boolean; messageId?: undefined };
 
 /** The kinds of connection a workspace can hold. */
 type ConnectionType = 'SLACK' | 'SMTP' | 'HTTP';
@@ -887,6 +909,31 @@ declare const orknux: {
         | { value: unknown; key?: string; headers?: Record<string, string>; partition?: number }
         | Array<string | { value: unknown; key?: string; headers?: Record<string, string>; partition?: number }>,
     ): { topic: string; written: number; records: Array<{ partition: number; offset: number; timestamp: number }> } & { error?: string };
+  };
+
+  /**
+   * Mail, sent by the server through one of the workspace's SMTP connections.
+   * The server speaks SMTP and keeps the password; a plugin is handed a handle
+   * to the connection and never its login.
+   */
+  mail: {
+    /**
+     * Sends one mail through an SMTP connection of the run's workspace, from
+     * that connection's address. Addresses are a list, or a string, each entry
+     * one or more addresses as a mail program writes them (`"Jane Doe"
+     * <jane@example.com>, bob@example.com`). `text`, `html` or both; with both,
+     * `text` is what a program showing no HTML shows. A file is `{ filename,
+     * contentType?, base64 }` or `{ filename, contentType?, text }`, all of them
+     * together within the plugin upload limit. `inReplyTo` and `references` are
+     * Message-IDs, and put the mail in the thread it answers. Needs
+     * `MAIL_SEND`, which a server before 1.4.14 does not know; a refusal is
+     * `{ error }`, in words, with `permanent` saying whether asking again could
+     * go differently.
+     */
+    send(
+      connection: OrknuxConnection<ConnectionType> | number | string,
+      message: OrknuxMailMessage,
+    ): OrknuxMailSent;
   };
 
   log: {

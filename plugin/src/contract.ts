@@ -537,6 +537,13 @@ function ungrantedHelpers(): OrknuxHelpers {
         records: [],
       }),
     },
+    /* No mail server out here either; the server is what sends. */
+    mail: {
+      send: (): { error: string; permanent: boolean } => ({
+        error: 'there is no mail server here: only a call made inside the sandbox can send a mail',
+        permanent: true,
+      }),
+    },
     log: {
       debug: say('debug'),
       info: say('info'),

@@ -313,4 +313,5 @@ export const CAPABILITIES = [
   'RENDER_PDF',
   'KAFKA_READ_METADATA',
   'KAFKA_PRODUCE',
+  'MAIL_SEND',
 ] as const;
