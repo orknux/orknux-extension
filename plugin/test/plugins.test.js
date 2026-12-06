@@ -5274,6 +5274,7 @@ test('the sweeps below are sweeping something', () => {
     'anki',
     'confluence',
     'github',
+    'gmail',
     'jenkins',
     'jira',
     'kafka',
@@ -6252,6 +6253,124 @@ test('kafka writes through the server door, one message or a batch, and says its
     { connection: 4, topic: 'orders', records: [{ value: 'plain' }] },
     { connection: 4, topic: 'orders', records: [{ value: '{"id":2}', key: 'order-2', partition: 1 }, { value: 'text alone' }] },
   ]);
+});
+
+test('the gmail plugin declares what the server would accept', async () => {
+  const inspected = await inspect(shipped('gmail'));
+
+  assert.equal(inspected.id, 'gmail');
+  assert.deepEqual(validate(inspected), []);
+  /* No kind of its own: the account is an Email (SMTP) connection, whose password the server keeps. */
+  assert.deepEqual(inspected.connectionTypes, []);
+  assert.deepEqual(inspected.parameters.map((one) => [one.name, one.type, one.connectionType]), [['gmail', 'connection', 'SMTP']]);
+  assert.match(inspected.parameters[0].description, /app password/);
+  assert.deepEqual(inspected.permissions, []);
+  assert.deepEqual(inspected.capabilities, ['MAIL_SEND']);
+  assert.deepEqual(inspected.functions.map((declared) => declared.name), ['send', 'reply']);
+  assert.deepEqual(inspected.tools.map((declared) => declared.name), ['send', 'reply']);
+  for (const declared of [...inspected.functions, ...inspected.tools]) {
+    const last = declared.params[declared.params.length - 1];
+    assert.deepEqual([last.name, last.type], ['gmail', 'connection'], `${declared.name} takes the account last`);
+  }
+});
+
+test('gmail sends through the server door, from a workflow with bytes and from an agent by key', async () => {
+  const url = new URL(`../../plugins/gmail/gmail.js`, import.meta.url);
+  const { default: Gmail } = await import(url.href);
+  const plugin = Object.create(Gmail.prototype);
+  Object.defineProperty(plugin, 'settings', { value: Object.freeze({ gmail: { id: 3, type: 'SMTP' } }) });
+  const fn = (name) => plugin.functions().find((one) => one.name === name);
+  const tool = (name) => plugin.tools().find((one) => one.name === name);
+
+  const sent = [];
+  const held = new Map([
+    ['picture.1', { value: 'iVBORw0KGgo=', kind: { binary: true, contentType: 'image/png' } }],
+    ['notes', { value: '# Notes', kind: { binary: false, contentType: 'text/markdown' } }],
+  ]);
+  const door = globalThis.orknux.mail;
+  const store = globalThis.orknux.session.store;
+  let one;
+  try {
+    globalThis.orknux.mail = {
+      send: (connection, message) => {
+        sent.push({ connection: connection.id ?? connection, message: JSON.parse(JSON.stringify(message)) });
+        return { messageId: `<${sent.length}@gmail.example>`, to: message.to, cc: message.cc, bcc: message.bcc, subject: message.subject, attachments: (message.attachments ?? []).length };
+      },
+    };
+    globalThis.orknux.session.store = {
+      put: () => ({ ok: true }),
+      get: (key) => held.get(key)?.value ?? null,
+      kind: (key) => held.get(key)?.kind ?? null,
+    };
+
+    one = fn('send').run('jane@example.com, "Doe, Bob" <bob@example.com>', 'Numbers', 'See attached.', '<p>See attached.</p>', '', 'audit@example.com', '', 'Orknux', [{ filename: 'q3.csv', contentType: 'text/csv', text: 'a,b' }], '');
+    fn('reply').run('jane@example.com', 'Plans', 'Sounds good.', '<b@x>', '<a@x>', '', '', [], { id: 9, type: 'SMTP' });
+    tool('send').run(['jane@example.com'], 'Chart', 'Here it is.', '', [], [], '', [{ key: 'picture.1', filename: 'chart.png' }, { key: 'notes' }]);
+    tool('reply').run(['jane@example.com'], 'Re: Plans', 'Again.', '<c@x>', ['<a@x>', '<b@x>'], '', [], []);
+  } finally {
+    globalThis.orknux.mail = door;
+    globalThis.orknux.session.store = store;
+  }
+
+  assert.equal(one.messageId, '<1@gmail.example>');
+  assert.deepEqual(sent[0], {
+    connection: 3,
+    message: {
+      to: ['jane@example.com, "Doe, Bob" <bob@example.com>'], cc: [], bcc: ['audit@example.com'], subject: 'Numbers',
+      text: 'See attached.', html: '<p>See attached.</p>', fromName: 'Orknux',
+      attachments: [{ filename: 'q3.csv', contentType: 'text/csv', text: 'a,b' }],
+    },
+  }, 'an empty account is the one on the plugin\'s page; the server splits the addresses');
+  assert.deepEqual(sent[1], {
+    connection: 9,
+    message: { to: ['jane@example.com'], cc: [], bcc: [], subject: 'Re: Plans', text: 'Sounds good.', inReplyTo: '<b@x>', references: ['<a@x>', '<b@x>'] },
+  });
+  assert.deepEqual(sent[2].message.attachments, [
+    { filename: 'chart.png', contentType: 'image/png', base64: 'iVBORw0KGgo=' },
+    { filename: 'notes.md', contentType: 'text/markdown', text: '# Notes' },
+  ], 'bytes go as base64 and text as text, by what the store says it holds');
+  assert.equal(sent[3].message.subject, 'Re: Plans', 'Re: is put on once');
+  assert.deepEqual(sent[3].message.references, ['<a@x>', '<b@x>', '<c@x>']);
+});
+
+test('gmail says what is wrong in words, before sending and after', async () => {
+  const url = new URL(`../../plugins/gmail/gmail.js`, import.meta.url);
+  const { default: Gmail } = await import(url.href);
+  const bare = Object.create(Gmail.prototype);
+  Object.defineProperty(bare, 'settings', { value: Object.freeze({}) });
+  const configured = Object.create(Gmail.prototype);
+  Object.defineProperty(configured, 'settings', { value: Object.freeze({ gmail: { id: 3, type: 'SMTP' } }) });
+  const send = (plugin) => plugin.functions().find((one) => one.name === 'send');
+  const reply = configured.functions().find((one) => one.name === 'reply');
+  const sendTool = configured.tools().find((one) => one.name === 'send');
+
+  const door = globalThis.orknux.mail;
+  const store = globalThis.orknux.session.store;
+  try {
+    let answer = { error: 'this plugin was not granted MAIL_SEND' };
+    globalThis.orknux.mail = { send: () => answer };
+    globalThis.orknux.session.store = { put: () => ({ ok: true }), get: () => null, kind: () => null };
+
+    assert.throws(() => send(bare).run('a@example.com', 'Hi', 'Hi'), /no Gmail connection was given, and the Gmail plugin has none set/);
+    assert.throws(() => send(configured).run('', 'Hi', 'Hi'), /who is it for\?/);
+    assert.throws(() => send(configured).run('a@example.com', ' ', 'Hi'), /no subject/);
+    assert.throws(() => send(configured).run('a@example.com', 'Hi', '', ''), /no body/);
+    assert.throws(() => send(configured).run('a@example.com', 'Hi', 'Hi', '', '', '', '', '', [{ filename: 'x' }]), /x has nothing in it/);
+    assert.throws(() => reply.run('a@example.com', 'Hi', 'Hi', ''), /which mail does this answer\?/);
+    assert.throws(() => sendTool.run(['a@example.com'], 'Hi', 'Hi', '', [], [], '', [{ key: 'gone' }]), /nothing is kept under gone/);
+
+    assert.throws(() => send(configured).run('a@example.com', 'Hi', 'Hi'), /accepts MAIL_SEND on the Gmail plugin's page/);
+    answer = { error: '535-5.7.8 Username and Password not accepted', permanent: true };
+    assert.throws(() => send(configured).run('a@example.com', 'Hi', 'Hi'), /has to be an app password/);
+    answer = { error: 'Read timed out', permanent: false };
+    assert.throws(() => send(configured).run('a@example.com', 'Hi', 'Hi'), /Read timed out - this may pass; try again shortly/);
+
+    delete globalThis.orknux.mail;
+    assert.throws(() => send(configured).run('a@example.com', 'Hi', 'Hi'), /needs Orknux 1\.4\.14 or later/);
+  } finally {
+    globalThis.orknux.mail = door;
+    globalThis.orknux.session.store = store;
+  }
 });
 
 test('jira assign gives an issue to whoever the token is, by the id each deployment takes', async () => {

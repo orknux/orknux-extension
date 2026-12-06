@@ -95,6 +95,13 @@ sends a persistent message to a queue or a topic.
 
     https://raw.githubusercontent.com/michjak-szymanski/orknux-extension/main/plugins/activemq/activemq.js
 
+**[gmail](plugins/gmail/gmail.js)** sends mail from a Google account through
+Gmail's SMTP server - to, cc and bcc, text or HTML, files, and replies in their
+thread - by an Email (SMTP) connection whose app password the server keeps.
+Needs Orknux 1.4.14 or later.
+
+    https://raw.githubusercontent.com/michjak-szymanski/orknux-extension/main/plugins/gmail/gmail.js
+
 Each folder holds the plugin, its `plugin.json` marketplace manifest, the
 `README.md` that manifest names and the two icons — one file each, as the
 server loads them.

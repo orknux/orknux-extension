@@ -1,0 +1,16 @@
+{
+  "$schema": "https://orknux.ai/marketplace/plugin.schema.json",
+  "key": "gmail",
+  "name": "Gmail",
+  "author": "Orknux",
+  "tags": [
+    "gmail",
+    "email",
+    "smtp",
+    "google"
+  ],
+  "summary": "Send mail from a Google account through Gmail's SMTP server - to, cc and bcc, text or HTML, files, and replies in their thread.",
+  "version": "0.1.0",
+  "icon": "icon.svg",
+  "descriptionPath": "README.md"
+}
