@@ -1957,11 +1957,11 @@ test('the confluence plugin declares what the server would accept', async () => 
   assert.deepEqual(inspected.capabilities, ['NETWORK_REQUEST']);
   assert.deepEqual(
     inspected.functions.map((declared) => declared.name),
-    ['search', 'openPage', 'openUser', 'findUsers'],
+    ['search', 'openPage', 'openUser', 'findUsers', 'readAttachment'],
   );
   assert.deepEqual(
     inspected.tools.map((declared) => declared.name),
-    ['search', 'openPage', 'openUser', 'findUsers'],
+    ['search', 'openPage', 'openUser', 'findUsers', 'readAttachment'],
   );
 });
 
@@ -2024,6 +2024,127 @@ test('confluence opens a page by the /display/KEY/Title address Server shows', a
   } finally {
     globalThis.orknux.http.get = door;
   }
+});
+
+test("confluence lists a page's attachments and reads one into the session, by id or filename", async () => {
+  const url = new URL(`../../plugins/confluence/confluence.js`, import.meta.url);
+  const { default: Confluence } = await import(url.href);
+  const plugin = Object.create(Confluence.prototype);
+  Object.defineProperty(plugin, 'settings', {
+    value: Object.freeze({
+      confluence: {
+        id: 1,
+        type: 'HTTP',
+        pluginType: 'confluence/confluence',
+        url: 'https://acme.atlassian.net/wiki',
+        authType: 'BASIC',
+        headers: { Authorization: 'Basic YWRhQGFjbWUuY29tOnQ=' },
+      },
+    }),
+  });
+  const run = (name, ...args) => plugin.functions().find((one) => one.name === name).run(...args);
+
+  /* As Cloud answers: the base ends in /wiki, and a download path is relative to it. */
+  const file = (id, title, mediaType, when) => ({
+    id,
+    title,
+    metadata: { mediaType },
+    extensions: { fileSize: 11 },
+    version: { when, by: { displayName: 'Ada Lovelace' } },
+    _links: { download: `/download/attachments/4242/${title}?version=1&api=v2` },
+  });
+  const files = [
+    file('att1', 'flow.png', 'image/png', '2026-11-01T10:00:00Z'),
+    file('att2', 'flow.png', 'image/png', '2026-12-01T10:00:00Z'),
+    file('att3', 'numbers.csv', 'text/csv', '2026-12-02T10:00:00Z'),
+  ];
+  const base = 'https://acme.atlassian.net/wiki';
+
+  const asked = [];
+  const fetched = [];
+  const kept = [];
+  const door = { get: globalThis.orknux.http.get, download: globalThis.orknux.http.download };
+  const session = globalThis.orknux.session;
+  const decode = globalThis.orknux.encoding.decodeBase64;
+  let page;
+  let picture;
+  let byId;
+  let table;
+  let missing;
+  try {
+    globalThis.orknux.http.get = (where) => {
+      asked.push(where);
+      if (where.includes('/child/attachment')) {
+        return { status: 200, headers: {}, body: '{}', json: { results: files, _links: { base } } };
+      }
+      return {
+        status: 200,
+        headers: {},
+        body: '{}',
+        json: {
+          id: '4242',
+          title: 'Runbook',
+          body: { storage: { value: '<ac:image><ri:attachment ri:filename="flow.png"/></ac:image>' } },
+          children: { attachment: { results: files } },
+          _links: { base, webui: '/spaces/DOC/pages/4242' },
+        },
+      };
+    };
+    globalThis.orknux.http.download = (where, headers) => {
+      fetched.push({ where, headers });
+      return where.includes('numbers.csv')
+        ? { status: 200, headers: {}, base64: Buffer.from('a,b\n1,2\n').toString('base64'), size: 8, contentType: 'text/csv' }
+        : { status: 200, headers: {}, base64: 'aVZCT1J3MEtHZ28=', size: 11, contentType: 'image/png' };
+    };
+    globalThis.orknux.session = { store: { put: (key, value, kind) => (kept.push({ key, value, kind }), {}), get: () => null } };
+    globalThis.orknux.encoding.decodeBase64 = (base64) => ({ text: Buffer.from(base64, 'base64').toString('utf8') });
+
+    page = run('openPage', '4242');
+    picture = run('readAttachment', '4242', 'FLOW.png');
+    byId = run('readAttachment', 'https://acme.atlassian.net/wiki/spaces/DOC/pages/4242/Runbook', '1');
+    table = run('readAttachment', '4242', 'att3');
+    try {
+      run('readAttachment', '4242', 'gone.pdf');
+    } catch (failure) {
+      missing = failure.message;
+    }
+  } finally {
+    globalThis.orknux.http.get = door.get;
+    globalThis.orknux.http.download = door.download;
+    globalThis.orknux.session = session;
+    globalThis.orknux.encoding.decodeBase64 = decode;
+  }
+
+  /* openPage asks for the attachments with the page, and lists them. */
+  assert.match(asked[0], /expand=body\.storage,space,version,children\.attachment/);
+  assert.deepEqual(page.attachments.map((one) => [one.id, one.filename, one.mediaType]), [
+    ['att1', 'flow.png', 'image/png'],
+    ['att2', 'flow.png', 'image/png'],
+    ['att3', 'numbers.csv', 'text/csv'],
+  ]);
+  /* On the site's /wiki base once, never twice. */
+  assert.equal(page.attachments[1].url, 'https://acme.atlassian.net/wiki/download/attachments/4242/flow.png?version=1&api=v2');
+
+  /* By filename, in any case: the newest of the two, fetched with the wiki's credential, kept as bytes with its type. */
+  assert.equal(picture.id, 'att2');
+  assert.equal(fetched[0].where, page.attachments[1].url);
+  assert.match(fetched[0].headers.Authorization, /^Basic /);
+  assert.equal(fetched[0].headers.accept, '*/*');
+  assert.equal(picture.contentKey, 'confluence.attachment.att2');
+  assert.deepEqual(kept[0], { key: 'confluence.attachment.att2', value: 'aVZCT1J3MEtHZ28=', kind: { contentType: 'image/png', binary: true } });
+  assert.equal(picture.text, null);
+  assert.equal(picture.base64, null);
+
+  /* By id, with or without att, and the page by its url. */
+  assert.equal(byId.id, 'att1');
+  assert.match(asked.at(-3), /\/rest\/api\/content\/4242\/child\/attachment\?/);
+
+  /* Text is answered as text, and kept as text. */
+  assert.equal(table.text, 'a,b\n1,2\n');
+  assert.deepEqual(kept.at(-1).kind, { contentType: 'text/csv', binary: false });
+
+  /* One that is not there says what is. */
+  assert.match(missing, /page 4242 has no attachment gone\.pdf: it has flow\.png, flow\.png, numbers\.csv/);
 });
 
 test('confluence turns the ids a page mentions into people, on either deployment', async () => {

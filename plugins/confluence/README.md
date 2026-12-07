@@ -13,16 +13,17 @@ Confluence connection from them — Basic with `email:token` as the secret for
 Cloud, Bearer with the personal access token for Server/Data Center — and
 point `confluence` at it.
 
-## Two functions, both tools
+## Five functions, all tools
 
 | Function | Answers |
 |---|---|
 | `search(query, limit = 20)` | `total` and `matches` — `id`, `type`, `title`, `space`, an `excerpt` around the match, `updated` and `url` each. `openPage` takes either the id or the url. |
-| `openPage(page)` | One page whole: `id`, `title`, `space`, `version`, `updated`, `by` — who last changed it — `url`, and the `body`. |
+| `openPage(page)` | One page whole: `id`, `title`, `space`, `version`, `updated`, `by` — who last changed it — `url`, the `body`, and its `attachments`. |
+| `readAttachment(page, attachment)` | One file on a page, by its id or filename, kept in the session under `contentKey` — and answered as `text` too where it is text. |
 | `findUsers(name, limit)` | People by name — `Jo Smith`, or just `jo`. The one call that takes a label, and it answers the ids every other call needs. |
 | `openUser(person, withAvatar)` | Who an id belongs to: display name, email where Atlassian will say, whether it is a person or an app, and a profile link. Takes a mention copied straight out of a page. `withAvatar` fetches the picture itself as base64. |
 
-Both are fronted to agents, which is most of the point: a model that can look
+All are fronted to agents, which is most of the point: a model that can look
 something up on the wiki stops guessing at it.
 
 ### Searching with words or with CQL
@@ -52,6 +53,26 @@ openPage('https://wiki.acme.com/pages/viewpage.action?pageId=123456')
 
 Cloud's `/spaces/KEY/pages/123/` form and Server's `?pageId=123` form are both
 understood. A `search` result's `url` can be handed straight back.
+
+### Reading a page's attachments
+
+`openPage` lists the files on a page under `attachments` - `id`, `filename`,
+`mediaType`, `size`, who uploaded it and when - and a picture in the body is
+written `<ri:attachment ri:filename="flow.png"/>`. `readAttachment` reads one
+by either:
+
+```
+readAttachment('123456', 'flow.png')          // by filename, the newest of two
+readAttachment('123456', 'att987654')         // by id
+```
+
+The file is fetched with the wiki's own credential - an attachment is behind
+the same login as the page - and kept in the session under `contentKey`, which
+every tool that uploads a file takes: `slack_uploadBinary`, `jira_attach`. So a
+diagram on a page reaches a Slack thread without its bytes going through the
+model. A text file (txt, csv, json, xml, markdown) is answered as `text` as
+well, up to 50,000 characters. Called where there is no session - over MCP -
+anything that is not text comes back as `base64` instead.
 
 ## A mention is an id, not a name
 
@@ -183,7 +204,7 @@ plugin to encode.
 
 ## The shapes it exports
 
-`Match`, `Search`, `Page` — so a workflow passes a page around rather than a
+`Match`, `Search`, `Page`, `Attachment`, `AttachmentContent` — so a workflow passes a page around rather than a
 bare map, and a condition reads `.space` instead of indexing into JSON.
 `orkx plugin check` prints every field.
 

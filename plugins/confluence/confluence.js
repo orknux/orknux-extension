@@ -269,6 +269,117 @@ function keyFor(text) {
   return `confluence.${hash.toString(36)}`;
 }
 
+/** What counts as text when an attachment is read: answered as itself rather than only as a key. */
+function isTextual(contentType) {
+  const kind = String(contentType ?? '').split(';')[0].trim().toLowerCase();
+  return (
+    kind.startsWith('text/') ||
+    /^application\/(json|xml|yaml|x-yaml|csv|javascript|x-sh|sql)$/.test(kind) ||
+    kind.endsWith('+json') ||
+    kind.endsWith('+xml')
+  );
+}
+
+/** How much of a text attachment an answer carries; the whole of it stays under the key. */
+const TEXT_READ = 50000;
+
+/**
+ * An attachment as the content API answers one - a child of a page, or one of
+ * `children.attachment` expanded on it - as an `Attachment`. Its download path
+ * is relative to the wiki's base, which on Cloud already ends in `/wiki`.
+ */
+function attachmentOf(one, base) {
+  const download = at(at(one, '_links'), 'download');
+  return {
+    id: at(one, 'id'),
+    filename: at(one, 'title'),
+    mediaType: at(at(one, 'metadata'), 'mediaType') ?? at(at(one, 'extensions'), 'mediaType'),
+    size: at(at(one, 'extensions'), 'fileSize'),
+    updated: at(at(one, 'version'), 'when'),
+    by: at(at(at(one, 'version'), 'by'), 'displayName'),
+    url: typeof download === 'string' ? base + download : null,
+  };
+}
+
+/**
+ * One attachment off a page, kept in the session under a key: by its id
+ * (`att123456`, or the number alone), or by its filename - the newest of two
+ * that share one, which is what the page itself shows. Text is answered as
+ * well, up to TEXT_READ; anything else only by the key, which every tool that
+ * uploads a file takes, so a picture is passed on without its bytes ever
+ * going through the model.
+ */
+function readAttachment(settings, page, wanted) {
+  const asked = typeof wanted === 'string' ? wanted.trim() : String(wanted ?? '').trim();
+  if (asked.length === 0) {
+    throw new Error('say which attachment: its id or its filename, as openPage lists them under attachments');
+  }
+  const id = pageId(settings, page);
+  const listed = read(
+    settings,
+    `/rest/api/content/${encodeURIComponent(id)}/child/attachment?limit=200&expand=version,metadata`,
+  );
+  const base = at(at(listed, '_links'), 'base') ?? root(settings);
+  const all = (at(listed, 'results') ?? []).map((one) => attachmentOf(one, base));
+  const bare = asked.replace(/^att/i, '');
+  const byId = all.filter((one) => String(one.id ?? '').replace(/^att/i, '') === bare);
+  const byName = all
+    .filter((one) => String(one.filename ?? '').toLowerCase() === asked.toLowerCase())
+    .sort((a, b) => String(b.updated ?? '').localeCompare(String(a.updated ?? '')));
+  const file = byId[0] ?? byName[0] ?? null;
+  if (file === null) {
+    const there = all.map((one) => one.filename).filter((one) => typeof one === 'string');
+    throw new Error(
+      `page ${id} has no attachment ${asked}: ` +
+        (there.length > 0 ? `it has ${there.join(', ')}` : 'it has no attachments at all'),
+    );
+  }
+  if (file.url === null) {
+    throw new Error(`Confluence gave no download address for ${file.filename}`);
+  }
+
+  // Any type: the download answers the file itself, and a json-only accept is refused on some.
+  const fetched = orknux.http.download(file.url, Object.assign(headers(settings), { accept: '*/*' }));
+  if (fetched.error !== undefined) {
+    throw new Error(`could not read ${file.filename} from Confluence: ${fetched.error}`);
+  }
+  if (fetched.status >= 400) {
+    throw new Error(`Confluence answered ${fetched.status} for the content of ${file.filename}`);
+  }
+
+  const contentType = file.mediaType ?? fetched.contentType ?? 'application/octet-stream';
+  let text = null;
+  if (isTextual(contentType)) {
+    const decoded = orknux.encoding.decodeBase64(fetched.base64);
+    if (decoded.error === undefined) text = decoded.text;
+  }
+
+  const storeKey = `confluence.attachment.${String(file.id).replace(/[^A-Za-z0-9]/g, '')}`;
+  const kept =
+    text !== null
+      ? orknux.session.store.put(storeKey, text, { contentType: contentType, binary: false })
+      : orknux.session.store.put(storeKey, fetched.base64, { contentType: contentType, binary: true });
+  if (kept.error !== undefined && !/no session store here/.test(String(kept.error))) {
+    throw new Error(
+      `read ${file.filename}, but could not keep it in this session: ${kept.error}. ` +
+        'An administrator can raise Session Value Size under Admin -> Settings.',
+    );
+  }
+
+  return {
+    id: file.id,
+    filename: file.filename,
+    mediaType: contentType,
+    size: fetched.size ?? file.size,
+    contentKey: kept.error === undefined ? storeKey : '',
+    text: text === null ? null : text.slice(0, TEXT_READ),
+    truncated: text !== null && text.length > TEXT_READ,
+    // Only where there was nowhere to keep it - an MCP call has no session - and so they are all there is.
+    base64: kept.error !== undefined && text === null ? fetched.base64 : null,
+    page: id,
+  };
+}
+
 /**
  * The content id, from an id or from any of the urls Confluence spells a page
  * as — Cloud's `/spaces/KEY/pages/123/Title`, Server's `?pageId=123`, and
@@ -665,7 +776,49 @@ reporting that somebody has never been mentioned.`,
               'Everybody the body mentions, as the ids the markup carries rather than as names ' +
               '— openUser turns one into a person. Empty where the page mentions nobody.',
           },
+          {
+            name: 'attachments',
+            kind: 'array',
+            of: 'Attachment',
+            description: 'The files on it, the first 25 - readAttachment reads one by its id or filename, and finds one past those by its filename.',
+          },
           { name: 'url', kind: 'string', description: 'The link for a person to open.' },
+        ],
+      }),
+
+      new OrknuxObject({
+        name: 'Attachment',
+        description: 'A file on a page.',
+        properties: [
+          { name: 'id', kind: 'string', description: 'What Confluence calls it (att123456); readAttachment takes it.' },
+          { name: 'filename', kind: 'string', description: 'Its name on the page; readAttachment takes this too.' },
+          { name: 'mediaType', kind: 'string', description: 'What it is: image/png, application/pdf.' },
+          { name: 'size', kind: 'number', description: 'Its size in bytes.' },
+          { name: 'updated', kind: 'string', description: 'When this version of it was uploaded.' },
+          { name: 'by', kind: 'string', description: 'Who uploaded it.' },
+          { name: 'url', kind: 'string', description: 'Its download address - behind the wiki\'s login, so open only for a person signed in there.' },
+        ],
+      }),
+
+      new OrknuxObject({
+        name: 'AttachmentContent',
+        description: 'One attachment read off a page: kept under a key, and its text where it is text.',
+        properties: [
+          { name: 'id', kind: 'string', description: 'The attachment\'s id.' },
+          { name: 'filename', kind: 'string', description: 'Its name on the page.' },
+          { name: 'mediaType', kind: 'string', description: 'What it is.' },
+          { name: 'size', kind: 'number', description: 'How many bytes were read.' },
+          {
+            name: 'contentKey',
+            kind: 'string',
+            description:
+              'Where the file is kept in this session - pass it as contentKey to any tool that uploads a file ' +
+              '(slack_uploadBinary, jira_attach) rather than copying bytes out. Empty where there is no session to keep it in.',
+          },
+          { name: 'text', kind: 'string', description: 'The file itself where it is text, up to 50,000 characters; null otherwise.' },
+          { name: 'truncated', kind: 'boolean', description: 'Whether text stops short of the whole file, which is under the key.' },
+          { name: 'base64', kind: 'string', description: 'The bytes, only where there was no session to keep them in and the file is not text; null otherwise.' },
+          { name: 'page', kind: 'string', description: 'The page it is on, by id.' },
         ],
       }),
     ];
@@ -678,6 +831,7 @@ reporting that somebody has never been mentioned.`,
       new OrknuxFunctionTool({ function: 'openPage' }),
       new OrknuxFunctionTool({ function: 'openUser' }),
       new OrknuxFunctionTool({ function: 'findUsers' }),
+      new OrknuxFunctionTool({ function: 'readAttachment' }),
     ];
   }
 
@@ -740,16 +894,18 @@ reporting that somebody has never been mentioned.`,
           'Opens one Confluence page whole: title, space, version, who last changed it and when, a url, ' +
           'and the body. Pass the page\'s id, or any url that names it - a Cloud /spaces/KEY/pages/123/ ' +
           'link, a Server ?pageId=123 one, or a Server /display/KEY/Title one. The body is Confluence storage format, which is XHTML: ' +
-          'read it as HTML.',
+          'read it as HTML. attachments lists the files on it; a picture in the body is <ri:attachment ri:filename="..."/>, ' +
+          'and readAttachment reads one by that filename.',
         params: [{ name: 'page', type: 'string' }],
         returnType: 'Page',
         run: (page) => {
           const id = pageId(this.settings, page);
           const opened = read(
             this.settings,
-            `/rest/api/content/${encodeURIComponent(id)}?expand=body.storage,space,version`,
+            `/rest/api/content/${encodeURIComponent(id)}?expand=body.storage,space,version,children.attachment`,
           );
           const links = at(opened, '_links');
+          const files = at(at(at(opened, 'children'), 'attachment'), 'results');
           const webui = at(links, 'webui');
           const body = at(at(at(opened, 'body'), 'storage'), 'value');
           return {
@@ -762,6 +918,7 @@ reporting that somebody has never been mentioned.`,
             body: body,
             /* Read out of the markup rather than asked for: a mention is already in the body. */
             mentions: mentionedIn(body),
+            attachments: (Array.isArray(files) ? files : []).map((one) => attachmentOf(one, at(links, 'base') ?? root(this.settings))),
             url: typeof webui === 'string' ? (at(links, 'base') ?? root(this.settings)) + webui : null,
           };
         },
@@ -875,6 +1032,23 @@ reporting that somebody has never been mentioned.`,
             users: results.map((one) => personOf(this.settings, at(one, 'user') ?? one)),
           };
         },
+      }),
+
+      new OrknuxFunction({
+        name: 'readAttachment',
+        description:
+          'Reads one file attached to a Confluence page and keeps it in this session under contentKey, ' +
+          'which any tool that uploads a file takes - so a diagram or a PDF on a page can be posted, ' +
+          'attached elsewhere or looked at without its bytes going through you. Text files (txt, csv, ' +
+          'json, xml, markdown) are answered as text too. Pass the page as openPage takes it - an id or ' +
+          'a url - and the attachment by its id (att123456) or its filename, as openPage lists them ' +
+          'under attachments or as the body names a picture: <ri:attachment ri:filename="..."/>.',
+        params: [
+          { name: 'page', type: 'string' },
+          { name: 'attachment', type: 'string' },
+        ],
+        returnType: 'AttachmentContent',
+        run: (page, attachment) => readAttachment(this.settings, page, attachment),
       }),
     ];
   }
