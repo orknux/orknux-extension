@@ -299,7 +299,7 @@ function editFormOf(settings, key) {
   const held = at(read, 'fields');
   const entries =
     held !== null && typeof held === 'object' ? Object.entries(held).map(([id, one]) => entryOf(one, id)) : [];
-  return { entries: entries };
+  return { project: String(key).split('-')[0], entries: entries };
 }
 
 /** A `fields` map resolved against a form: Jira's shape for each, under the field's id. */
@@ -311,9 +311,89 @@ function resolved(settings, form, extra, missing) {
     if (entry === null) {
       throw new Error(missing(name));
     }
-    fields[entry.field.id] = valueFor(settings, entry, value);
+    fields[entry.field.id] = valueFor(settings, entry, value, form.project);
   }
   return fields;
+}
+
+/**
+ * The sprints of a project's boards, as Jira Software's agile API lists them:
+ * every scrum board the project is on, each board's sprints in the states
+ * asked for, a sprint shared by two boards once. A kanban board has no
+ * sprints and answers 400 for them, so a board that refuses is passed over
+ * rather than failing the rest.
+ */
+function sprintsOf(settings, project, states) {
+  const boards = [];
+  for (let startAt = 0; ; ) {
+    const page = call(settings, {
+      path: `/rest/agile/1.0/board?projectKeyOrId=${encodeURIComponent(project)}&startAt=${startAt}&maxResults=50`,
+    });
+    const values = at(page, 'values') ?? [];
+    boards.push(...values);
+    if (at(page, 'isLast') !== false || values.length === 0) break;
+    startAt += values.length;
+  }
+  const found = new Map();
+  for (const board of boards) {
+    if (at(board, 'type') === 'kanban') continue;
+    for (let startAt = 0; ; ) {
+      let page;
+      try {
+        page = call(settings, {
+          path: `/rest/agile/1.0/board/${at(board, 'id')}/sprint?state=${encodeURIComponent(states)}&startAt=${startAt}&maxResults=50`,
+        });
+      } catch (refused) {
+        break;
+      }
+      const values = at(page, 'values') ?? [];
+      for (const sprint of values) {
+        const id = String(at(sprint, 'id'));
+        if (!found.has(id)) {
+          found.set(id, {
+            id: id,
+            name: at(sprint, 'name'),
+            state: at(sprint, 'state'),
+            board: at(board, 'name'),
+            startDate: at(sprint, 'startDate'),
+            endDate: at(sprint, 'endDate'),
+            goal: at(sprint, 'goal') === '' ? null : at(sprint, 'goal'),
+          });
+        }
+      }
+      if (at(page, 'isLast') !== false || values.length === 0) break;
+      startAt += values.length;
+    }
+  }
+  return [...found.values()];
+}
+
+/**
+ * The open sprint a person means by its name: exactly, whatever the capitals
+ * and the quotes around it, or else the one name that contains it. A closed
+ * sprint takes no issues, so only active and future ones are looked through,
+ * and a name that matches none - or more than one - is refused with the names
+ * there are.
+ */
+function sprintNamed(settings, project, name) {
+  if (typeof project !== 'string' || project.length === 0) {
+    throw new Error(`there is no project to look for the sprint "${name}" in; pass its id instead`);
+  }
+  const wanted = name.replace(/^["'„“”]+|["'„“”]+$/g, '').trim().toLowerCase();
+  const open = sprintsOf(settings, project, 'active,future');
+  const exact = open.filter((one) => String(one.name ?? '').trim().toLowerCase() === wanted);
+  const matched = exact.length > 0 ? exact : open.filter((one) => String(one.name ?? '').toLowerCase().includes(wanted));
+  if (matched.length === 1) {
+    return matched[0];
+  }
+  const names = (matched.length > 1 ? matched : open).map((one) => `${one.name} (${one.id}, ${one.board})`);
+  if (matched.length > 1) {
+    throw new Error(`more than one sprint in ${project} is called "${name}": ${names.join(', ')}; pass the id`);
+  }
+  throw new Error(
+    `${project} has no active or future sprint called "${name}"` +
+      (names.length > 0 ? `; it has ${names.join(', ')}` : ', and no open sprint at all on its boards'),
+  );
 }
 
 /** The project a call is about: what was passed, or the configured one. */
@@ -481,7 +561,7 @@ function userOf(settings, given) {
  * An object goes through untouched whatever the field, so a caller who
  * knows Jira's shape for something this does not cover can still say it.
  */
-function valueFor(settings, entry, given) {
+function valueFor(settings, entry, given, project) {
   const { schema, allowedValues, field } = entry;
   if (given !== null && typeof given === 'object' && !Array.isArray(given)) {
     return given;
@@ -502,14 +582,25 @@ function valueFor(settings, entry, given) {
    * a list of strings, and refuses a list or a string: setting it takes the
    * one sprint's id as a number ("Number value expected as the Sprint id").
    * Read off the schema it was, 4886 went out as ["4886"].
+   *
+   * Nobody says a sprint's number, though: they say "do dobierania", and
+   * nothing a model reads of an issue carries the id. So a name is looked up
+   * on the project's boards, and a link with ?sprint=4886 in it is read.
    */
   if (String(at(schema, 'custom') ?? '').endsWith(':gh-sprint')) {
     const one = Array.isArray(given) ? given[0] : given;
-    const id = Number(String(one ?? '').trim());
-    if (one === undefined || String(one).trim() === '' || !Number.isInteger(id)) {
-      throw new Error(`${field.name} takes the sprint's id, a number, and "${one}" is not one`);
+    const said = String(one ?? '').trim();
+    if (one === undefined || one === null || said === '') {
+      throw new Error(`${field.name} takes a sprint, by its name or its id, and nothing was given`);
     }
-    return id;
+    if (/^\d+$/.test(said)) {
+      return Number(said);
+    }
+    const linked = /[?&]sprint=(\d+)/.exec(said);
+    if (linked !== null) {
+      return Number(linked[1]);
+    }
+    return Number(sprintNamed(settings, project, said).id);
   }
 
   const kind = at(schema, 'type');
@@ -1226,6 +1317,29 @@ export default class Jira extends OrknuxPlugin {
           { name: 'relation', kind: 'string', description: 'The verb, as Jira spells it: "depends on", "blocks".' },
           { name: 'to', kind: 'string', description: 'The issue it points at.' },
           { name: 'url', kind: 'string', description: 'The link for a person to open, on the from side.' },
+        ],
+      }),
+
+      new OrknuxObject({
+        name: 'Sprint',
+        description: 'One sprint on one of a project\'s boards.',
+        properties: [
+          { name: 'id', kind: 'string', description: 'What Jira calls it; the Sprint field takes it, as it takes the name.' },
+          { name: 'name', kind: 'string', description: 'What people call it.' },
+          { name: 'state', kind: 'string', description: 'active, future or closed.' },
+          { name: 'board', kind: 'string', description: 'The board it is on.' },
+          { name: 'startDate', kind: 'string', description: 'ISO 8601, or null for one not started.' },
+          { name: 'endDate', kind: 'string', description: 'ISO 8601, or null for one not started.' },
+          { name: 'goal', kind: 'string', description: 'What it is for, or null.' },
+        ],
+      }),
+
+      new OrknuxObject({
+        name: 'Sprints',
+        description: 'A project\'s sprints, as its boards list them.',
+        properties: [
+          { name: 'project', kind: 'string', description: 'The project they were read for.' },
+          { name: 'sprints', kind: 'array', of: 'Sprint', description: 'Active first as Jira lists them, then future.' },
         ],
       }),
 
@@ -1956,6 +2070,7 @@ in use, its entries appear here too, but its approval state does not.`,
       new OrknuxFunctionTool({ function: 'updateIssue' }),
       new OrknuxFunctionTool({ function: 'link' }),
       new OrknuxFunctionTool({ function: 'rank' }),
+      new OrknuxFunctionTool({ function: 'sprints' }),
       new OrknuxFunctionTool({ function: 'groupMembers' }),
       new OrknuxFunctionTool({ function: 'userInfo' }),
       new OrknuxFunctionTool({ function: 'timeLogged' }),
@@ -2247,7 +2362,8 @@ in use, its entries appear here too, but its approval state does not.`,
           'one - the issue type by name ("Task", "Bug", "Story"), a one-line summary, and the ' +
           'description in Jira wiki markup, not markdown. fields carries anything else the project asks for, keyed by ' +
           'field name as form lists it and valued by label - {"Occurs on": "DEV", "Priority": "High"}; ' +
-          'a list takes a list or a comma-separated string. Answers the new issue\'s key and a url. ' +
+          'a list takes a list or a comma-separated string; {"Sprint": "Sprint 12"} puts it in a sprint by name. ' +
+          'Answers the new issue\'s key and a url. ' +
           'Search first: raising a duplicate of something already open is worse than not raising it.',
         params: [
           { name: 'project', type: 'string' },
@@ -2302,7 +2418,8 @@ in use, its entries appear here too, but its approval state does not.`,
         description:
           'Sets fields on an existing issue. Pass the key (PROJ-123) and a map of what to set, keyed ' +
           'by field name and valued by label, the way createIssue\'s fields is - {"Team": "Checkout", ' +
-          '"Priority": "High", "Labels": "a, b"}; a list takes a list or a comma-separated string. ' +
+          '"Priority": "High", "Labels": "a, b"}; a list takes a list or a comma-separated string, and ' +
+          'Sprint takes the sprint\'s name or id. ' +
           'Answers the key, the names that were set, and a url. For moving an issue between statuses ' +
           'use transition; for adding to the conversation use comment.',
         params: [
@@ -2418,6 +2535,24 @@ in use, its entries appear here too, but its approval state does not.`,
             to: target,
             url: `${root(this.settings)}/browse/${source}`,
           };
+        },
+      }),
+
+      new OrknuxFunction({
+        name: 'sprints',
+        description:
+          'The sprints on a project\'s boards: active and future ones by default, or closed too with ' +
+          'state = "active,future,closed". Each with its id, name, state, board and dates. To put an issue ' +
+          'in a sprint, set its Sprint field with createIssue or updateIssue - by the sprint\'s name or id.',
+        params: [
+          { name: 'project', type: 'string', required: false, default: '' },
+          { name: 'state', type: 'string', required: false, default: 'active,future' },
+        ],
+        returnType: 'Sprints',
+        run: (project, state) => {
+          const states = typeof state === 'string' && state.trim().length > 0 ? state.replace(/\s+/g, '') : 'active,future';
+          const where = projectOr(this.settings, project);
+          return { project: where, sprints: sprintsOf(this.settings, where, states) };
         },
       }),
 

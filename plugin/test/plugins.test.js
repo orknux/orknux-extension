@@ -2464,11 +2464,11 @@ test('the jira plugin declares what the server would accept', async () => {
   assert.deepEqual(inspected.capabilities, ['NETWORK_REQUEST']);
   assert.deepEqual(
     inspected.functions.map((declared) => declared.name),
-    ['search', 'openIssue', 'comment', 'comments', 'attach', 'transition', 'assign', 'form', 'createIssue', 'updateIssue', 'link', 'rank', 'groupMembers', 'userInfo', 'timeLogged', 'isMentioned'],
+    ['search', 'openIssue', 'comment', 'comments', 'attach', 'transition', 'assign', 'form', 'createIssue', 'updateIssue', 'link', 'sprints', 'rank', 'groupMembers', 'userInfo', 'timeLogged', 'isMentioned'],
   );
   assert.deepEqual(
     inspected.tools.map((declared) => declared.name),
-    ['search', 'openIssue', 'comment', 'comments', 'attach', 'attachBase64', 'readAttachment', 'transition', 'assign', 'form', 'createIssue', 'updateIssue', 'link', 'rank', 'groupMembers', 'userInfo', 'timeLogged'],
+    ['search', 'openIssue', 'comment', 'comments', 'attach', 'attachBase64', 'readAttachment', 'transition', 'assign', 'form', 'createIssue', 'updateIssue', 'link', 'rank', 'sprints', 'groupMembers', 'userInfo', 'timeLogged'],
   );
   /* The project's own fields ride in a map, optional and empty by default, last. */
   const create = inspected.functions.find((declared) => declared.name === 'createIssue');
@@ -2482,7 +2482,7 @@ test('the jira plugin declares what the server would accept', async () => {
    */
   assert.deepEqual(
     inspected.objects.map((shape) => shape.name),
-    ['Search', 'Comment', 'IssueComment', 'Comments', 'Attached', 'Attachment', 'AttachmentContent', 'Moved', 'Assigned', 'Raised', 'Link', 'Worklog', 'LoggedDay', 'TimeLogged', 'Person', 'UserInfo', 'Members', 'Linked', 'Ranked', 'Updated', 'Field', 'Form', 'Issue'],
+    ['Search', 'Comment', 'IssueComment', 'Comments', 'Attached', 'Attachment', 'AttachmentContent', 'Moved', 'Assigned', 'Raised', 'Link', 'Worklog', 'LoggedDay', 'TimeLogged', 'Person', 'UserInfo', 'Members', 'Linked', 'Sprint', 'Sprints', 'Ranked', 'Updated', 'Field', 'Form', 'Issue'],
   );
   const issue = inspected.objects.find((shape) => shape.name === 'Issue');
   assert.equal(issue.properties.length, 17);
@@ -2504,12 +2504,12 @@ test('the jira plugin declares what the server would accept', async () => {
 
   assert.deepEqual(
     inspected.functions.map((one) => one.returnType),
-    ['Search', 'Issue', 'Comment', 'Comments', 'Attached', 'Moved', 'Assigned', 'Form', 'Raised', 'Updated', 'Linked', 'Ranked', 'Members', 'UserInfo', 'TimeLogged', 'boolean'],
+    ['Search', 'Issue', 'Comment', 'Comments', 'Attached', 'Moved', 'Assigned', 'Form', 'Raised', 'Updated', 'Linked', 'Sprints', 'Ranked', 'Members', 'UserInfo', 'TimeLogged', 'boolean'],
   );
   /* A proxy carries its function's own return, so the tools agree by construction. */
   assert.deepEqual(
     inspected.tools.map((one) => one.returnType),
-    ['Search', 'Issue', 'Comment', 'Comments', 'Attached', 'Attached', 'AttachmentContent', 'Moved', 'Assigned', 'Form', 'Raised', 'Updated', 'Linked', 'Ranked', 'Members', 'UserInfo', 'TimeLogged'],
+    ['Search', 'Issue', 'Comment', 'Comments', 'Attached', 'Attached', 'AttachmentContent', 'Moved', 'Assigned', 'Form', 'Raised', 'Updated', 'Linked', 'Ranked', 'Sprints', 'Members', 'UserInfo', 'TimeLogged'],
   );
   /* `Search` holds the same shape `openIssue` answers, rather than a second one. */
   const search = inspected.objects.find((shape) => shape.name === 'Search');
@@ -3011,6 +3011,22 @@ test('jira updateIssue sets fields on an issue that exists, against its own edit
       const query = decodeURIComponent(what.url.split('query=')[1].split('&')[0]).toLowerCase();
       return { status: 200, headers: {}, body: '[]', json: people.filter((one) => one.displayName.toLowerCase().includes(query)) };
     }
+    if (what.url.includes('/rest/agile/1.0/board?')) {
+      const values = [
+        { id: 1, name: 'OKO board', type: 'scrum' },
+        { id: 2, name: 'OKO all teams', type: 'scrum' },
+        { id: 3, name: 'OKO flow', type: 'kanban' },
+      ];
+      return { status: 200, headers: {}, body: '{}', json: { isLast: true, values } };
+    }
+    if (/\/board\/[12]\/sprint/.test(what.url)) {
+      assert.match(what.url, /state=active%2Cfuture/);
+      const values = [
+        { id: 4886, name: 'OKO 2026-49', state: 'active' },
+        { id: 4901, name: 'do dobierania', state: 'future' },
+      ];
+      return { status: 200, headers: {}, body: '{}', json: { isLast: true, values } };
+    }
     return { status: 204, headers: {}, body: '', json: undefined };
   };
   try {
@@ -3055,7 +3071,33 @@ test('jira updateIssue sets fields on an issue that exists, against its own edit
     asked.length = 0;
     update.run('OKO-4220', { customfield_10005: '4886' });
     assert.deepEqual(asked.at(-1).body.fields, { customfield_10005: 4886 });
-    assert.throws(() => update.run('OKO-4220', { Sprint: 'Sprint 12' }), /Sprint takes the sprint's id, a number/);
+
+    /*
+     * And by its name, which is what a person says: looked up on the
+     * project's scrum boards, a kanban board passed over, a sprint two boards
+     * share counted once. A board link carries the id itself.
+     */
+    asked.length = 0;
+    update.run('OKO-4220', { Sprint: '„do dobierania”' });
+    assert.deepEqual(asked.at(-1).body.fields, { customfield_10005: 4901 });
+    assert.ok(asked.some((one) => one.url.includes('/rest/agile/1.0/board?projectKeyOrId=OKO')));
+    assert.ok(!asked.some((one) => one.url.includes('/board/3/sprint')));
+    asked.length = 0;
+    update.run('OKO-4220', { Sprint: 'https://x.atlassian.net/jira/software/projects/OKO/boards/1/backlog?sprint=4777' });
+    assert.deepEqual(asked.at(-1).body.fields, { customfield_10005: 4777 });
+    assert.throws(
+      () => update.run('OKO-4220', { Sprint: 'Sprint 99' }),
+      /OKO has no active or future sprint called "Sprint 99"; it has OKO 2026-49 \(4886, OKO board\), do dobierania \(4901, OKO board\)/,
+    );
+    assert.throws(() => update.run('OKO-4220', { Sprint: 'o' }), /more than one sprint in OKO is called "o"/);
+
+    /* The list a model reads them from, by the same lookup. */
+    const sprints = plugin.functions().find((one) => one.name === 'sprints');
+    assert.deepEqual(
+      sprints.run('OKO', '').sprints.map((one) => [one.id, one.name, one.state, one.board]),
+      [['4886', 'OKO 2026-49', 'active', 'OKO board'], ['4901', 'do dobierania', 'future', 'OKO board']],
+    );
+    assert.throws(() => update.run('OKO-4220', { Sprint: '' }), /Sprint takes a sprint, by its name or its id/);
 
     /* A person by name, found the way the site's own picker finds them. */
     asked.length = 0;
