@@ -2518,15 +2518,25 @@ in use, its entries appear here too, but its approval state does not.`,
             );
           }
 
-          /* Jira's body names the ends by the type's own directions, so the caller's verb decides which is which. */
-          const [outwardKey, inwardKey] = outward ? [source, target] : [target, source];
+          /*
+           * Which issue the outward verb belongs to: `from` for an outward
+           * verb, `to` for an inward one ("A is blocked by B" is "B blocks A").
+           *
+           * And then the body names them the other way round, because Jira's
+           * create call does: the issue sent as `inwardIssue` is the one the
+           * outward verb is said of, the reverse of how a link reads back on
+           * an opened issue. Sent the way the read suggests, link(OKO-4447,
+           * "split from", OKO-4044) made OKO-4447 "split to" OKO-4044, and
+           * nothing the agent held could put it right.
+           */
+          const [saying, saidOf] = outward ? [source, target] : [target, source];
           call(this.settings, {
             method: 'POST',
             path: '/rest/api/2/issueLink',
             body: {
               type: { name: at(found, 'name') },
-              outwardIssue: { key: outwardKey },
-              inwardIssue: { key: inwardKey },
+              inwardIssue: { key: saying },
+              outwardIssue: { key: saidOf },
             },
           });
           return {

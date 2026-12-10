@@ -3185,26 +3185,28 @@ test('jira link says the relation as a verb, and openIssue reads links from its 
     assert.equal(asked[0].url, 'https://x.atlassian.net/rest/api/2/issueLinkType');
     assert.equal(asked[1].url, 'https://x.atlassian.net/rest/api/2/issueLink');
     assert.equal(asked[1].method, 'POST');
+    /* Jira's create call names the ends the other way round from how a link reads: inwardIssue is the one that "depends on". */
     assert.deepEqual(asked[1].body, {
       type: { name: 'Dependency' },
-      outwardIssue: { key: 'OKO-4219' },
-      inwardIssue: { key: 'OKO-4124' },
+      inwardIssue: { key: 'OKO-4219' },
+      outwardIssue: { key: 'OKO-4124' },
     });
 
     /* The inward verb from the other issue makes the same link, ends swapped. */
     asked.length = 0;
     const same = call('link').run('OKO-4124', 'is depended on by', 'OKO-4219');
     assert.equal(same.relation, 'is depended on by');
+    /* Jira's create call names the ends the other way round from how a link reads: inwardIssue is the one that "depends on". */
     assert.deepEqual(asked[1].body, {
       type: { name: 'Dependency' },
-      outwardIssue: { key: 'OKO-4219' },
-      inwardIssue: { key: 'OKO-4124' },
+      inwardIssue: { key: 'OKO-4219' },
+      outwardIssue: { key: 'OKO-4124' },
     });
 
     /* A type's name works too, read as its outward direction. */
     asked.length = 0;
     call('link').run('OKO-1', 'blocks', 'OKO-2');
-    assert.deepEqual(asked[1].body.outwardIssue, { key: 'OKO-1' });
+    assert.deepEqual(asked[1].body.inwardIssue, { key: 'OKO-1' });
 
     /* A verb this Jira does not have is refused with the ones it does. */
     assert.throws(
@@ -4299,6 +4301,355 @@ test('activemq tells Classic from Artemis by where its Jolokia answers, and spea
   assert.equal(artemis.browsed.messages[0].text, 'hello artemis');
   assert.equal(artemis.browsed.messages[0].timestamp, new Date(1796204898853).toISOString());
   assert.deepEqual(artemis.sent, { destination: 'orders', type: 'queue', product: 'ActiveMQ Artemis', messageId: '28', persistent: true });
+});
+
+test('the rancher plugin declares what the server would accept', async () => {
+  const inspected = await inspect(shipped('rancher'));
+
+  assert.equal(inspected.id, 'rancher');
+  assert.deepEqual(validate(inspected), []);
+
+  /* A connection kind of its own, with a guide and a check that asks Rancher its version. */
+  assert.equal(inspected.connectionTypes.length, 1);
+  const [kind] = inspected.connectionTypes;
+  assert.equal(kind.name, 'rancher');
+  assert.equal(kind.label, 'Rancher');
+  assert.equal(kind.checks, true);
+  assert.ok(kind.guide.length <= 4000, `the guide is ${kind.guide.length} characters`);
+
+  for (const declared of inspected.functions) {
+    assert.deepEqual([declared.params[0].name, declared.params[0].type], ['rancher', 'connection'], `${declared.name} takes Rancher first`);
+    if (declared.name !== 'listClusters') {
+      assert.equal(declared.params[1].name, 'cluster', `${declared.name} takes the cluster second`);
+    }
+  }
+  assert.deepEqual(inspected.parameters, []);
+  assert.deepEqual(inspected.permissions, []);
+  assert.deepEqual(inspected.capabilities, ['NETWORK_REQUEST']);
+  const surface = ['listClusters', 'listNamespaces', 'listWorkloads', 'listPods', 'podLogs', 'describe', 'listEvents', 'scale', 'restart', 'deletePod'];
+  assert.deepEqual(inspected.functions.map((declared) => declared.name), surface);
+  assert.deepEqual(inspected.tools.map((declared) => declared.name), surface);
+  /* The writes say they are writes, in the words a model reads before calling; the reads say they only read. */
+  for (const declared of inspected.functions) {
+    const writes = ['scale', 'restart', 'deletePod'].includes(declared.name);
+    assert.match(declared.description, writes ? /a write/ : /Reads only\.$/, `${declared.name} says whether it writes`);
+  }
+  assert.equal(inspected.skills.length, 1);
+});
+
+/**
+ * A Rancher with two clusters, answering as its management API and its
+ * Kubernetes proxy do, and remembering every request.
+ */
+function rancherAnswering(overrides = {}) {
+  const asked = [];
+  const reply = (status, json) => ({ status, headers: {}, body: JSON.stringify(json), json });
+  const k8s = '/k8s/clusters/c-m-4x9kq';
+  const deployment = {
+    kind: 'Deployment',
+    metadata: {
+      name: 'shop', namespace: 'shop', creationTimestamp: '2026-12-01T00:00:00Z',
+      annotations: { 'kubectl.kubernetes.io/last-applied-configuration': '{"spec":{"template":{"spec":{"containers":[{"env":[{"name":"DB_PASSWORD","value":"hunter2"}]}]}}}}', 'deployment.kubernetes.io/revision': '4' },
+    },
+    spec: {
+      replicas: 3,
+      strategy: { type: 'RollingUpdate' },
+      selector: { matchLabels: { app: 'shop' } },
+      template: { spec: { containers: [{ name: 'web', image: 'shop:1.4', env: [{ name: 'DB_PASSWORD', value: 'hunter2' }, { name: 'API_KEY', valueFrom: { secretKeyRef: { name: 'shop-keys', key: 'api' } } }] }] } },
+    },
+    status: { readyReplicas: 2, updatedReplicas: 3, availableReplicas: 2 },
+  };
+  const pod = (name, ready, waiting, restarts) => ({
+    metadata: { name, namespace: 'shop', ownerReferences: [{ kind: 'ReplicaSet', name: 'shop-7d9f8', controller: true }] },
+    spec: { nodeName: 'worker-1', containers: [{ name: 'web' }, { name: 'proxy' }] },
+    status: {
+      phase: 'Running',
+      startTime: '2026-12-09T00:00:00Z',
+      containerStatuses: [
+        { name: 'web', ready, restartCount: restarts, state: waiting ? { waiting: { reason: waiting } } : { running: {} } },
+        { name: 'proxy', ready: true, restartCount: 0, state: { running: {} } },
+      ],
+    },
+  });
+  const routes = {
+    'GET /v3/clusters?limit=1000': () => reply(200, { type: 'collection', data: [
+      { id: 'local', name: 'local', state: 'active', version: { gitVersion: 'v1.30.4+k3s1' }, provider: 'k3s' },
+      { id: 'c-m-4x9kq', name: 'Production', state: 'active', version: { gitVersion: 'v1.31.2+rke2r1' }, provider: 'rke2', transitioning: 'no' },
+    ] }),
+    'GET /v3/settings/server-version': () => reply(200, { id: 'server-version', type: 'setting', value: 'v2.9.2' }),
+    'GET /v3/projects?clusterId=c-m-4x9kq&limit=1000': () => reply(200, { data: [
+      { id: 'c-m-4x9kq:p-7vb2n', name: 'Shop', state: 'active' },
+      { id: 'c-m-4x9kq:p-sys', name: 'System', state: 'active' },
+    ] }),
+    [`GET ${k8s}/api/v1/namespaces?limit=200`]: () => reply(200, { items: [
+      { metadata: { name: 'shop', annotations: { 'field.cattle.io/projectId': 'c-m-4x9kq:p-7vb2n' } }, status: { phase: 'Active' } },
+      { metadata: { name: 'kube-system', annotations: { 'field.cattle.io/projectId': 'c-m-4x9kq:p-sys' } }, status: { phase: 'Active' } },
+      { metadata: { name: 'stray' }, status: { phase: 'Active' } },
+    ], metadata: {} }),
+    [`GET ${k8s}/apis/apps/v1/namespaces/shop/deployments?limit=100`]: () => reply(200, { items: [deployment], metadata: {} }),
+    [`GET ${k8s}/apis/apps/v1/namespaces/shop/statefulsets?limit=100`]: () => reply(200, { items: [], metadata: {} }),
+    [`GET ${k8s}/apis/apps/v1/namespaces/shop/daemonsets?limit=100`]: () => reply(200, { items: [], metadata: {} }),
+    [`GET ${k8s}/apis/apps/v1/namespaces/shop/deployments/shop`]: () => reply(200, deployment),
+    [`PATCH ${k8s}/apis/apps/v1/namespaces/shop/deployments/shop/scale`]: () => reply(200, { spec: { replicas: 5 } }),
+    [`PATCH ${k8s}/apis/apps/v1/namespaces/shop/deployments/shop`]: () => reply(200, deployment),
+    /* Two pages of pods: the first full of healthy ones, the second holding the crash loop. */
+    [`GET ${k8s}/api/v1/namespaces/shop/pods?limit=500`]: () => reply(200, {
+      items: Array.from({ length: 3 }, (_, at) => pod(`shop-ok-${at}`, true, null, 0)),
+      metadata: { continue: 'page-2', remainingItemCount: 1 },
+    }),
+    [`GET ${k8s}/api/v1/namespaces/shop/pods?limit=500&continue=page-2`]: () => reply(200, { items: [pod('shop-bad', false, 'CrashLoopBackOff', 7)], metadata: {} }),
+    [`GET ${k8s}/api/v1/namespaces/shop/pods?limit=2`]: () => reply(200, {
+      items: [pod('shop-ok-0', true, null, 0), pod('shop-ok-1', true, null, 0)],
+      metadata: { continue: 'more', remainingItemCount: 2 },
+    }),
+    [`GET ${k8s}/api/v1/namespaces/shop/pods/shop-bad`]: () => reply(200, pod('shop-bad', false, 'CrashLoopBackOff', 7)),
+    [`DELETE ${k8s}/api/v1/namespaces/shop/pods/shop-bad`]: () => reply(200, {}),
+    [`GET ${k8s}/api/v1/namespaces/shop/secrets/shop-keys`]: () => reply(200, {
+      kind: 'Secret',
+      type: 'Opaque',
+      metadata: { name: 'shop-keys', namespace: 'shop', annotations: { 'kubectl.kubernetes.io/last-applied-configuration': '{"data":{"api":"c3VwZXJzZWNyZXQ="}}' } },
+      data: { api: 'c3VwZXJzZWNyZXQ=', password: 'aHVudGVyMg==' },
+    }),
+    [`GET ${k8s}/api/v1/namespaces/shop/events?fieldSelector=${encodeURIComponent('involvedObject.name=shop-bad,involvedObject.kind=Pod,type=Warning')}&limit=500`]: () => reply(200, { items: [
+      { type: 'Warning', reason: 'BackOff', message: 'Back-off restarting failed container web', count: 12, lastTimestamp: '2026-12-10T10:00:00Z', involvedObject: { kind: 'Pod', name: 'shop-bad', namespace: 'shop' } },
+      { type: 'Warning', reason: 'Unhealthy', message: 'Readiness probe failed', count: 3, lastTimestamp: '2026-12-10T11:00:00Z', involvedObject: { kind: 'Pod', name: 'shop-bad', namespace: 'shop' } },
+    ], metadata: {} }),
+    ...overrides,
+  };
+  return {
+    asked,
+    request: (what) => {
+      asked.push(what);
+      const path = what.url.replace(/^https:\/\/rancher\.example\.com/, '');
+      const route = routes[`${what.method} ${path}`] ?? routes[`${what.method} ${path.split('?')[0]}*`];
+      if (route === undefined) return reply(404, { kind: 'Status', status: 'Failure', reason: 'NotFound', message: `nothing at ${what.method} ${path}`, code: 404 });
+      return route(what);
+    },
+  };
+}
+
+test('rancher asks with the key it was given, and finds a cluster by its name', async () => {
+  const url = new URL(`../../plugins/rancher/rancher.js`, import.meta.url);
+  const { default: Rancher } = await import(url.href);
+  const plugin = Object.create(Rancher.prototype);
+  const functions = plugin.functions();
+  const call = (name) => functions.find((one) => one.name === name);
+  /* The address as Rancher's API keys page shows it, /v3 and all. */
+  const rancher = { id: 1, type: 'HTTP', pluginType: 'rancher/rancher', url: 'https://rancher.example.com/v3/', authType: 'BEARER_TOKEN', headers: { Authorization: 'Bearer token-abc12:s3cret' } };
+
+  assert.throws(() => call('listClusters').run(null), /no Rancher connection was given/);
+  assert.throws(() => call('listClusters').run(7), /not a Rancher connection of this plugin's kind/);
+
+  const front = globalThis.orknux.http.request;
+  const fake = rancherAnswering();
+  let clusters;
+  let namespaces;
+  let workloads;
+  let checked;
+  try {
+    globalThis.orknux.http.request = fake.request;
+    clusters = call('listClusters').run(rancher);
+    namespaces = call('listNamespaces').run(rancher, 'production', '', 200);
+    workloads = call('listWorkloads').run(rancher, ' PRODUCTION ', 'shop', '', '', 100);
+    checked = plugin.connectionTypes()[0].check(rancher);
+    assert.throws(() => call('listWorkloads').run(rancher, 'staging', 'shop', '', '', 100), /Rancher has no cluster named or numbered staging - the ones this key sees are local \(local\), Production \(c-m-4x9kq\)/);
+    assert.throws(() => call('listWorkloads').run(rancher, 'production', 'shop', 'cronjob', '', 100), /cronjob is not a kind this takes - it takes deployment, statefulset, daemonset/);
+  } finally {
+    globalThis.orknux.http.request = front;
+  }
+
+  /* Rancher's root, without the /v3 pasted with it, and the key as the connection spelled it. */
+  assert.equal(fake.asked[0].url, 'https://rancher.example.com/v3/clusters?limit=1000');
+  assert.equal(fake.asked[0].method, 'GET');
+  assert.equal(fake.asked[0].headers.Authorization, 'Bearer token-abc12:s3cret');
+  assert.ok(fake.asked.every((one) => one.headers.Authorization === 'Bearer token-abc12:s3cret'), 'every request carries the key');
+
+  assert.deepEqual(clusters.clusters.map((one) => [one.id, one.name, one.state, one.kubernetesVersion]), [
+    ['local', 'local', 'active', 'v1.30.4+k3s1'],
+    ['c-m-4x9kq', 'Production', 'active', 'v1.31.2+rke2r1'],
+  ]);
+
+  /* "production" is c-m-4x9kq to the proxy, whatever the capitals. */
+  assert.ok(fake.asked.some((one) => one.url === 'https://rancher.example.com/k8s/clusters/c-m-4x9kq/api/v1/namespaces?limit=200'));
+  assert.deepEqual(namespaces.namespaces.map((one) => [one.name, one.project]), [['kube-system', 'System'], ['shop', 'Shop'], ['stray', null]]);
+  assert.deepEqual(namespaces.projects.map((one) => [one.name, one.namespaces]), [['Shop', 1], ['System', 1]]);
+  assert.equal(namespaces.cut, false);
+
+  assert.deepEqual(workloads.workloads.map((one) => [one.kind, one.name, one.desired, one.ready, one.healthy, one.images]), [['deployment', 'shop', 3, 2, false, ['shop:1.4']]]);
+  assert.equal(workloads.cluster, 'Production');
+  assert.equal(workloads.unhealthy, 1);
+
+  assert.deepEqual(checked, { ok: true, message: 'Rancher v2.9.2 - 2 clusters this key can see' });
+
+  /* A key Rancher will not take is said as one. */
+  try {
+    globalThis.orknux.http.request = () => ({ status: 401, headers: {}, body: '{"type":"error","status":"401","message":"must authenticate"}', json: { type: 'error', status: '401', message: 'must authenticate' } });
+    assert.throws(() => call('listClusters').run(rancher), /Rancher refused the API key \(401\) for \/v3\/clusters - check the connection's secret is the key's whole bearer token/);
+    /* And something that is not Rancher, answering 200 with a page. */
+    globalThis.orknux.http.request = () => ({ status: 200, headers: {}, body: '<!doctype html><title>Sign in</title>' });
+    assert.throws(() => call('listClusters').run(rancher), /answered \/v3\/clusters with something other than Rancher's API/);
+  } finally {
+    globalThis.orknux.http.request = front;
+  }
+});
+
+test('rancher scales and restarts with the patches kubectl sends, and deletes a pod saying what replaces it', async () => {
+  const url = new URL(`../../plugins/rancher/rancher.js`, import.meta.url);
+  const { default: Rancher } = await import(url.href);
+  const functions = Object.create(Rancher.prototype).functions();
+  const call = (name) => functions.find((one) => one.name === name);
+  const rancher = { id: 1, type: 'HTTP', pluginType: 'rancher/rancher', url: 'https://rancher.example.com', authType: 'BEARER_TOKEN', headers: { Authorization: 'Bearer token-abc12:s3cret' } };
+
+  const front = globalThis.orknux.http.request;
+  const fake = rancherAnswering();
+  let scaled;
+  let restarted;
+  let deleted;
+  try {
+    globalThis.orknux.http.request = fake.request;
+    scaled = call('scale').run(rancher, 'c-m-4x9kq', 'shop', 'deploy', 'shop', 5);
+    restarted = call('restart').run(rancher, 'Production', 'shop', 'Deployments', 'shop');
+    deleted = call('deletePod').run(rancher, 'Production', 'shop', 'shop-bad');
+
+    assert.throws(() => call('scale').run(rancher, 'Production', 'shop', 'daemonset', 'shop', 2), /daemonset is not a kind this takes - it takes deployment, statefulset/);
+    assert.throws(() => call('scale').run(rancher, 'Production', 'shop', 'deployment', 'shop', -1), /replicas is a whole number, 0 or more/);
+    assert.throws(() => call('scale').run(rancher, 'Production', 'shop', 'deployment', 'gone', 1), /there is no deployment named gone in namespace shop on Production/);
+    assert.throws(() => call('deletePod').run(rancher, 'Production', 'shop', 'gone'), /there is no pod named gone in namespace shop on Production/);
+  } finally {
+    globalThis.orknux.http.request = front;
+  }
+
+  /* The scale subresource, a merge patch of the count and nothing else. */
+  const scale = fake.asked.find((one) => one.method === 'PATCH' && one.url.endsWith('/scale'));
+  assert.equal(scale.url, 'https://rancher.example.com/k8s/clusters/c-m-4x9kq/apis/apps/v1/namespaces/shop/deployments/shop/scale');
+  assert.equal(scale.headers['content-type'], 'application/merge-patch+json');
+  assert.deepEqual(scale.body, { spec: { replicas: 5 } });
+  assert.deepEqual([scaled.from, scaled.to, scaled.kind], [3, 5, 'deployment']);
+
+  /* The rollout restart: one annotation on the pod template, as a strategic merge patch, RFC 3339 to the second. */
+  const restart = fake.asked.find((one) => one.method === 'PATCH' && !one.url.endsWith('/scale'));
+  assert.equal(restart.url, 'https://rancher.example.com/k8s/clusters/c-m-4x9kq/apis/apps/v1/namespaces/shop/deployments/shop');
+  assert.equal(restart.headers['content-type'], 'application/strategic-merge-patch+json');
+  const stamp = restart.body.spec.template.metadata.annotations['kubectl.kubernetes.io/restartedAt'];
+  assert.match(stamp, /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ$/);
+  assert.deepEqual(restart.body, { spec: { template: { metadata: { annotations: { 'kubectl.kubernetes.io/restartedAt': stamp } } } } });
+  assert.equal(restarted.restartedAt, stamp);
+
+  const deletion = fake.asked.find((one) => one.method === 'DELETE');
+  assert.equal(deletion.url, 'https://rancher.example.com/k8s/clusters/c-m-4x9kq/api/v1/namespaces/shop/pods/shop-bad');
+  assert.equal(deleted.ownedBy, 'ReplicaSet/shop-7d9f8');
+  assert.match(deleted.note, /ReplicaSet\/shop-7d9f8 will make a replacement/);
+
+  /* A paused deployment is refused before anything is patched, as kubectl refuses it. */
+  const paused = rancherAnswering({
+    'GET /k8s/clusters/c-m-4x9kq/apis/apps/v1/namespaces/shop/deployments/shop': () => ({ status: 200, headers: {}, body: '{}', json: { spec: { paused: true } } }),
+  });
+  try {
+    globalThis.orknux.http.request = paused.request;
+    assert.throws(() => call('restart').run(rancher, 'Production', 'shop', 'deployment', 'shop'), /is paused, so a restart would not roll out/);
+  } finally {
+    globalThis.orknux.http.request = front;
+  }
+  assert.ok(!paused.asked.some((one) => one.method === 'PATCH'), 'nothing was patched');
+});
+
+test('rancher keeps the newest end of a log, and pages through pods to find the ones in trouble', async () => {
+  const url = new URL(`../../plugins/rancher/rancher.js`, import.meta.url);
+  const { default: Rancher } = await import(url.href);
+  const functions = Object.create(Rancher.prototype).functions();
+  const call = (name) => functions.find((one) => one.name === name);
+  const rancher = { id: 1, type: 'HTTP', pluginType: 'rancher/rancher', url: 'https://rancher.example.com', authType: 'BEARER_TOKEN', headers: { Authorization: 'Bearer token-abc12:s3cret' } };
+
+  /* Five thousand lines of a hundred characters: far more than an answer carries. */
+  const log = Array.from({ length: 5000 }, (_, at) => `line ${String(at).padStart(4, '0')} ${'x'.repeat(89)}`).join('\n') + '\n';
+  const front = globalThis.orknux.http.request;
+  const fake = rancherAnswering({
+    'GET /k8s/clusters/c-m-4x9kq/api/v1/namespaces/shop/pods/shop-bad/log*': () => ({ status: 200, headers: {}, body: log }),
+  });
+  let logs;
+  let short;
+  let troubled;
+  let capped;
+  let events;
+  try {
+    globalThis.orknux.http.request = fake.request;
+    logs = call('podLogs').run(rancher, 'Production', 'shop', 'shop-bad', 'web', 99999, 600, true);
+    troubled = call('listPods').run(rancher, 'Production', 'shop', '', true, 100);
+    capped = call('listPods').run(rancher, 'Production', 'shop', '', false, 2);
+    events = call('listEvents').run(rancher, 'Production', 'shop', 'po', 'shop-bad', true, 50);
+    globalThis.orknux.http.request = rancherAnswering({
+      'GET /k8s/clusters/c-m-4x9kq/api/v1/namespaces/shop/pods/shop-bad/log*': () => ({ status: 200, headers: {}, body: 'started\nfailed: no database\n' }),
+    }).request;
+    short = call('podLogs').run(rancher, 'Production', 'shop', 'shop-bad', '', 200, 0, false);
+  } finally {
+    globalThis.orknux.http.request = front;
+  }
+
+  /* What was asked: the container, the tail held to 5000, the window, the previous container, and a byte ceiling. */
+  const asked = new URL(fake.asked.find((one) => one.url.includes('/log?')).url);
+  assert.equal(asked.pathname, '/k8s/clusters/c-m-4x9kq/api/v1/namespaces/shop/pods/shop-bad/log');
+  assert.equal(asked.searchParams.get('container'), 'web');
+  assert.equal(asked.searchParams.get('tailLines'), '5000');
+  assert.equal(asked.searchParams.get('sinceSeconds'), '600');
+  assert.equal(asked.searchParams.get('previous'), 'true');
+  assert.equal(asked.searchParams.get('limitBytes'), String(1024 * 1024));
+
+  /* Capped, cut at a line, and the end kept - the newest line is there, the oldest is not. */
+  assert.ok(logs.text.length <= 64000, `${logs.text.length} characters came back`);
+  assert.equal(logs.cut, true);
+  assert.match(logs.text, /^line \d{4} /);
+  assert.match(logs.text, /line 4999 x+\n$/);
+  assert.doesNotMatch(logs.text, /line 0000/);
+  assert.match(logs.note, /only its newest \d+ lines are here/);
+  assert.deepEqual([short.text, short.lines, short.cut, short.container], ['started\nfailed: no database\n', 2, false, null]);
+
+  /* The crash loop was on the second page, and the healthy ones were passed over. */
+  assert.deepEqual(troubled.pods.map((one) => [one.name, one.status, one.ready, one.restarts, one.node]), [['shop-bad', 'CrashLoopBackOff', '1/2', 7, 'worker-1']]);
+  assert.ok(fake.asked.some((one) => one.url.endsWith('continue=page-2')), 'the second page was read');
+  assert.equal(troubled.cut, false);
+
+  /* A list cut by its limit says so, and how to narrow it. */
+  assert.equal(capped.pods.length, 2);
+  assert.equal(capped.cut, true);
+  assert.match(capped.note, /only the first 2 pods are listed \(about 2 more\) - pass a namespace, a labelSelector or problemsOnly/);
+
+  /* Events by the object's own Kind, warnings only, newest first. */
+  assert.deepEqual(events.events.map((one) => [one.reason, one.object, one.count]), [['Unhealthy', 'Pod/shop-bad', 3], ['BackOff', 'Pod/shop-bad', 12]]);
+});
+
+test("rancher never hands back a Secret's values, nor an environment variable's", async () => {
+  const url = new URL(`../../plugins/rancher/rancher.js`, import.meta.url);
+  const { default: Rancher } = await import(url.href);
+  const functions = Object.create(Rancher.prototype).functions();
+  const call = (name) => functions.find((one) => one.name === name);
+  const rancher = { id: 1, type: 'HTTP', pluginType: 'rancher/rancher', url: 'https://rancher.example.com', authType: 'BEARER_TOKEN', headers: { Authorization: 'Bearer token-abc12:s3cret' } };
+
+  const front = globalThis.orknux.http.request;
+  let secret;
+  let deployment;
+  try {
+    globalThis.orknux.http.request = rancherAnswering().request;
+    secret = call('describe').run(rancher, 'Production', 'shop', 'secret', 'shop-keys');
+    deployment = call('describe').run(rancher, 'Production', 'shop', 'deployment', 'shop');
+  } finally {
+    globalThis.orknux.http.request = front;
+  }
+
+  /* The key names and the type - and neither value, encoded or decoded, anywhere in the answer. */
+  assert.deepEqual(secret.keys, ['api', 'password']);
+  assert.equal(secret.type, 'Opaque');
+  const said = JSON.stringify(secret);
+  for (const value of ['c3VwZXJzZWNyZXQ=', 'supersecret', 'aHVudGVyMg==', 'hunter2']) {
+    assert.ok(!said.includes(value), `the secret's answer carries ${value}`);
+  }
+  /* kubectl's last-applied annotation is the whole manifest, values included, and is dropped. */
+  assert.ok(!('kubectl.kubernetes.io/last-applied-configuration' in secret.annotations));
+
+  /* A deployment names its variables and where a secret one comes from, and shows no value. */
+  assert.deepEqual(deployment.containers[0].env, ['DB_PASSWORD', 'API_KEY (from secret shop-keys/api)']);
+  assert.ok(!JSON.stringify(deployment).includes('hunter2'), 'an environment value came back');
+  assert.equal(deployment.annotations['deployment.kubernetes.io/revision'], '4');
+  assert.deepEqual([deployment.desired, deployment.ready, deployment.strategy], [3, 2, 'RollingUpdate']);
 });
 
 test('the anki plugin declares what the server would accept', async () => {
@@ -5443,6 +5794,7 @@ test('the sweeps below are sweeping something', () => {
     'kafka',
     'musescore',
     'prometheus',
+    'rancher',
     'slack',
     'teams',
   ]);

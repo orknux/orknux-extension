@@ -1,0 +1,16 @@
+{
+  "$schema": "https://orknux.ai/marketplace/plugin.schema.json",
+  "key": "rancher",
+  "name": "Rancher",
+  "author": "Orknux",
+  "tags": [
+    "kubernetes",
+    "rancher",
+    "observability",
+    "operations"
+  ],
+  "summary": "Read the clusters a Rancher manages - workloads, pods, logs, events - and scale, restart or delete a pod when something is wrong.",
+  "version": "0.1.0",
+  "icon": "icon.svg",
+  "descriptionPath": "README.md"
+}

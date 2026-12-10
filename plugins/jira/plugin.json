@@ -9,7 +9,7 @@
     "project-management"
   ],
   "summary": "Find issues by JQL, open one whole with its comments, comment, attach files and read them back, move it through its workflow, and raise new ones.",
-  "version": "0.20.0",
+  "version": "0.20.1",
   "icon": "icon.svg",
   "descriptionPath": "README.md"
 }

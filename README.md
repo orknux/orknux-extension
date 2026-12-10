@@ -102,6 +102,14 @@ Needs Orknux 1.4.14 or later.
 
     https://raw.githubusercontent.com/michjak-szymanski/orknux-extension/main/plugins/gmail/gmail.js
 
+**[rancher](plugins/rancher/rancher.js)** reads the Kubernetes clusters a
+Rancher manages - clusters, namespaces and projects, workloads and how many of
+their replicas are ready, pods and their restarts, the end of a pod's log, the
+events around it - and scales a workload, restarts it the way `kubectl rollout
+restart` does, or deletes a pod. A Secret's values never come back.
+
+    https://raw.githubusercontent.com/michjak-szymanski/orknux-extension/main/plugins/rancher/rancher.js
+
 Each folder holds the plugin, its `plugin.json` marketplace manifest, the
 `README.md` that manifest names and the two icons — one file each, as the
 server loads them.

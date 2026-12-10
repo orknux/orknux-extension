@@ -74,6 +74,7 @@ const BRANDED = [
   { plugin: 'jenkins', from: 'simple', icon: 'siJenkins' },
   { plugin: 'kafka', from: 'simple', icon: 'siApachekafka' },
   { plugin: 'prometheus', from: 'simple', icon: 'siPrometheus' },
+  { plugin: 'rancher', from: 'simple', icon: 'siRancher' },
   { plugin: 'slack', from: 'brands', icon: 'faSlack' },
   { plugin: 'teams', from: 'brands', icon: 'faMicrosoft' },
 ];
