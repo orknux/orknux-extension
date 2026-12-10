@@ -269,6 +269,25 @@ so the `commands` the Slack trigger heard reach it as the list they are.
 It posts through the configured `slack` parameter and answers `ts` and
 `channel`, which the next node reads under those names.
 
+## A template: Slack agent
+
+The plugin brings one workflow template, **Slack agent**, listed under *Use
+template* on the Workflows page beside the installation's own (servers from
+the release that reads plugin templates on; an older server ignores it). Using
+it makes:
+
+- a trigger on the bot being mentioned, with *Show that the bot is working* on;
+- a session node keeping one conversation per Slack thread;
+- an agent, **Slack agent**, holding this plugin's reading tools
+  (`readThread`, `readMessage`, `whoIs`, `findUsers`, `findChannels`, `search`,
+  `listAttachments`, `readAttachment`) and its skills;
+- this plugin's *Respond in Slack*, answering in the thread.
+
+It asks for the Slack connection the trigger listens on and the model the agent
+thinks with, unless the workspace already has a connection called `Slack` and
+a model called `Chat model`. The workflow arrives as a draft: publish it to have
+mentions answered.
+
 ## Parameters
 
 | Name | |

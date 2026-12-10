@@ -1416,6 +1416,531 @@ function through(call, asked, configured) {
   return call(configured);
 }
 
+/*
+ * The "Slack agent" template: a workflow that answers whoever mentions the
+ * bot, in their thread, keeping one conversation per thread - the Slack
+ * mention trigger (showing that the bot is working), an agent holding this
+ * plugin's reading tools, and this plugin's own Respond in Slack. It is the
+ * export Orknux writes; using the template asks for the Slack connection the
+ * trigger listens on and the model the agent thinks with, where the workspace
+ * has none called "Slack" or "Chat model".
+ */
+const SLACK_AGENT_TEMPLATE = {
+  "formatVersion": 1,
+  "producedBy": "Orknux Slack plugin",
+  "exportedAt": "2026-12-09T00:00:00Z",
+  "depth": "DEEP",
+  "roots": [
+    {
+      "kind": "WORKFLOW",
+      "name": "Slack agent"
+    }
+  ],
+  "requires": {
+    "variables": []
+  },
+  "components": [
+    {
+      "kind": "ACTION",
+      "name": "Respond in Slack",
+      "type": "EXECUTE",
+      "subtype": "PLUGIN_ACTION",
+      "connectionRef": null,
+      "connectionAction": null,
+      "content": null,
+      "targetName": null,
+      "emailTo": null,
+      "emailCc": null,
+      "emailSubject": null,
+      "emailReplyTo": null,
+      "url": null,
+      "method": null,
+      "headers": null,
+      "functionRef": null,
+      "pluginKey": "slack",
+      "pluginAction": "respond",
+      "conditionExpression": null,
+      "conditionRef": null,
+      "timeoutSeconds": null,
+      "retryIntervalSeconds": null,
+      "durationSeconds": null,
+      "speechText": null,
+      "speechVoice": null,
+      "speechModelRef": null,
+      "icon": "slack",
+      "mappings": []
+    },
+    {
+      "kind": "TRIGGER",
+      "name": "Slack agent: bot mentioned",
+      "type": "INCOMING_CONNECTION",
+      "connectionRef": {
+        "name": "Slack",
+        "provider": null,
+        "type": "SLACK"
+      },
+      "action": "MENTION",
+      "cron": null,
+      "timezone": null,
+      "webhookPath": null,
+      "objectRef": null,
+      "authType": "NONE",
+      "authFunctionRef": null,
+      "conditionRef": null,
+      "payload": null,
+      "icon": "slack",
+      "showWorking": true
+    },
+    {
+      "kind": "AGENT",
+      "name": "Slack agent",
+      "type": "LLM",
+      "description": "Answers people who mention the bot in Slack, in the thread they wrote in.",
+      "systemPrompt": "You are a helpful assistant answering people who mention you in Slack.\n\nAnswer in the thread you were asked in. Write plain Markdown - not Slack's own markup: what you write is converted for Slack after you.\n\nAnswer the question first, then explain, briefly. If you are not sure, say so and name what would settle it. Never invent a link, a date or a name: use your tools to look things up - read the thread you were mentioned in when the question refers to it.",
+      "enabled": true,
+      "orknuxAccess": false,
+      "mayAskForTools": false,
+      "boxLabels": [],
+      "icon": "bot",
+      "modelRef": {
+        "name": "Chat model",
+        "provider": null,
+        "type": null
+      },
+      "mcpServerRefs": [],
+      "toolRefs": [
+        "slack_readThread",
+        "slack_readMessage",
+        "slack_whoIs",
+        "slack_findUsers",
+        "slack_findChannels",
+        "slack_search",
+        "slack_listAttachments",
+        "slack_readAttachment",
+        "note_to_self",
+        "todo_add",
+        "todo_list",
+        "todo_reorder",
+        "todo_note",
+        "todo_complete",
+        "current_time",
+        "app_link",
+        "timer_set",
+        "timer_list",
+        "timer_cancel",
+        "watcher_set",
+        "watcher_list",
+        "watcher_finish",
+        "watcher_update",
+        "schedule_set",
+        "schedule_list",
+        "schedule_cancel",
+        "rate_session",
+        "remove_session_rating",
+        "skill_list",
+        "skill_load",
+        "skill_search",
+        "scratchpad_list",
+        "scratchpad_read",
+        "scratchpad_write",
+        "scratchpad_append",
+        "scratchpad_replace",
+        "scratchpad_search",
+        "scratchpad_delete",
+        "save_artifact",
+        "picture_view",
+        "base64_encode",
+        "base64_decode",
+        "zip_files",
+        "zip_extract",
+        "validate_format",
+        "pdf_fromHtml",
+        "pdf_fromHtmlZip",
+        "pdf_read",
+        "pdf_search",
+        "pdf_preview",
+        "pdf_toPng",
+        "charts_render",
+        "diagram_render",
+        "svg_draw",
+        "svg_toPng",
+        "svg_read",
+        "svg_measure",
+        "xml_query",
+        "sheet_read",
+        "midi_read",
+        "midi_write",
+        "midi_render",
+        "markdown_toText",
+        "date_today",
+        "date_now",
+        "date_describe",
+        "date_shift",
+        "date_shiftBusinessDays",
+        "date_between",
+        "date_businessDaysBetween",
+        "date_isBusinessHours",
+        "find_connections",
+        "ask_agent",
+        "ask_person",
+        "agent_asks",
+        "agent_list",
+        "agent_wait",
+        "finish_answer",
+        "draw_picture",
+        "picture_link",
+        "flag_session",
+        "unflag_session",
+        "agent_stop",
+        "session_usage",
+        "code_run",
+        "mcp_status"
+      ],
+      "delegatedTools": [],
+      "blockedTools": [],
+      "creatableModelRefs": [],
+      "skillCatalogs": [
+        "slack_plugin"
+      ],
+      "memoryCatalogs": [],
+      "secretCatalogs": [],
+      "variableCatalogs": [],
+      "recipeVariables": [],
+      "recipeMarks": [],
+      "connectionRefs": [],
+      "agentRefs": [],
+      "requiredTools": [
+        "note_to_self",
+        "todo_add",
+        "todo_list",
+        "todo_reorder",
+        "todo_note",
+        "todo_complete",
+        "current_time",
+        "app_link",
+        "timer_set",
+        "timer_list",
+        "timer_cancel",
+        "watcher_set",
+        "watcher_list",
+        "watcher_finish",
+        "watcher_update",
+        "schedule_set",
+        "schedule_list",
+        "schedule_cancel",
+        "skill_list",
+        "skill_load",
+        "skill_search",
+        "scratchpad_list",
+        "scratchpad_read",
+        "scratchpad_write",
+        "scratchpad_append",
+        "scratchpad_replace",
+        "scratchpad_search",
+        "scratchpad_delete",
+        "save_artifact",
+        "base64_encode",
+        "base64_decode",
+        "zip_files",
+        "zip_extract",
+        "pdf_fromHtml",
+        "pdf_fromHtmlZip",
+        "pdf_read",
+        "sheet_read",
+        "markdown_toText",
+        "date_today",
+        "date_now",
+        "date_describe",
+        "date_shift",
+        "date_shiftBusinessDays",
+        "date_between",
+        "date_businessDaysBetween",
+        "date_isBusinessHours",
+        "find_connections",
+        "ask_agent",
+        "ask_person",
+        "agent_asks",
+        "agent_list",
+        "agent_wait",
+        "finish_answer",
+        "flag_session",
+        "unflag_session",
+        "agent_stop",
+        "session_usage",
+        "code_run"
+      ],
+      "hiddenSkills": [],
+      "requiredSkills": [
+        "watchers"
+      ],
+      "maxTools": 0,
+      "memoryShare": null,
+      "maxRounds": null,
+      "maxSubagentsAtOnce": null,
+      "reasoningEffort": null,
+      "chattiness": "MEDIUM"
+    },
+    {
+      "kind": "WORKFLOW",
+      "name": "Slack agent",
+      "description": "An agent that answers whoever mentions the bot in Slack, in their thread, and keeps one conversation per thread.",
+      "nodes": [
+        {
+          "key": "action-respond",
+          "kind": "ACTION",
+          "name": "Answer in the thread",
+          "description": null,
+          "outputName": null,
+          "orientation": null,
+          "shape": null,
+          "icon": "slack",
+          "x": 760.0,
+          "y": 120.0,
+          "yesLabel": null,
+          "noLabel": null,
+          "fallbackEnabled": false,
+          "streamOutput": false,
+          "retryAttempts": null,
+          "retryBackoffSeconds": null,
+          "retryMultiplier": null,
+          "retryMaxWaitSeconds": null,
+          "retryJitter": null,
+          "retryBudgetSeconds": null,
+          "repeatTimes": null,
+          "workflowOutput": false,
+          "timeoutSeconds": null,
+          "enabled": true,
+          "agentRef": null,
+          "triggerRef": null,
+          "actionRef": "Respond in Slack",
+          "conditionRef": null,
+          "objectRef": null,
+          "outputShapeRef": null,
+          "outputNodeKey": null,
+          "imageSize": null,
+          "imageQuality": null,
+          "imageStyle": null,
+          "decisionSpec": null,
+          "calledWorkflowRef": null,
+          "mappings": [
+            {
+              "name": "commands",
+              "expression": "trigger.commands",
+              "mode": "REFERENCE",
+              "sourceNodeKey": "trigger-slack",
+              "fieldKind": null,
+              "fieldElementKind": null,
+              "fieldObjectRef": null
+            },
+            {
+              "name": "channel",
+              "expression": "trigger.channel",
+              "mode": "REFERENCE",
+              "sourceNodeKey": "trigger-slack",
+              "fieldKind": null,
+              "fieldElementKind": null,
+              "fieldObjectRef": null
+            },
+            {
+              "name": "threadTs",
+              "expression": "trigger.threadTs",
+              "mode": "REFERENCE",
+              "sourceNodeKey": "trigger-slack",
+              "fieldKind": null,
+              "fieldElementKind": null,
+              "fieldObjectRef": null
+            },
+            {
+              "name": "text",
+              "expression": "answer",
+              "mode": "REFERENCE",
+              "sourceNodeKey": "agent-slack",
+              "fieldKind": null,
+              "fieldElementKind": null,
+              "fieldObjectRef": null
+            }
+          ]
+        },
+        {
+          "key": "agent-slack",
+          "kind": "AGENT",
+          "name": "Slack agent",
+          "description": null,
+          "outputName": "answer",
+          "orientation": null,
+          "shape": null,
+          "icon": "bot",
+          "x": 380.0,
+          "y": 120.0,
+          "yesLabel": null,
+          "noLabel": null,
+          "fallbackEnabled": false,
+          "streamOutput": true,
+          "retryAttempts": 3,
+          "retryBackoffSeconds": null,
+          "retryMultiplier": null,
+          "retryMaxWaitSeconds": null,
+          "retryJitter": null,
+          "retryBudgetSeconds": null,
+          "repeatTimes": null,
+          "workflowOutput": false,
+          "timeoutSeconds": null,
+          "enabled": true,
+          "agentRef": "Slack agent",
+          "triggerRef": null,
+          "actionRef": null,
+          "conditionRef": null,
+          "objectRef": null,
+          "outputShapeRef": null,
+          "outputNodeKey": null,
+          "imageSize": null,
+          "imageQuality": null,
+          "imageStyle": null,
+          "decisionSpec": null,
+          "calledWorkflowRef": null,
+          "mappings": [
+            {
+              "name": "prompt",
+              "expression": "trigger.text",
+              "mode": "REFERENCE",
+              "sourceNodeKey": "trigger-slack",
+              "fieldKind": null,
+              "fieldElementKind": null,
+              "fieldObjectRef": null
+            },
+            {
+              "name": "skillIds",
+              "expression": "trigger.commands",
+              "mode": "REFERENCE",
+              "sourceNodeKey": "trigger-slack",
+              "fieldKind": null,
+              "fieldElementKind": null,
+              "fieldObjectRef": null
+            }
+          ]
+        },
+        {
+          "key": "session-thread",
+          "kind": "SESSION",
+          "name": "One conversation per thread",
+          "description": null,
+          "outputName": null,
+          "orientation": null,
+          "shape": null,
+          "icon": "message-square",
+          "x": 0.0,
+          "y": 260.0,
+          "yesLabel": null,
+          "noLabel": null,
+          "fallbackEnabled": false,
+          "streamOutput": false,
+          "retryAttempts": null,
+          "retryBackoffSeconds": null,
+          "retryMultiplier": null,
+          "retryMaxWaitSeconds": null,
+          "retryJitter": null,
+          "retryBudgetSeconds": null,
+          "repeatTimes": null,
+          "workflowOutput": false,
+          "timeoutSeconds": null,
+          "enabled": true,
+          "agentRef": null,
+          "triggerRef": null,
+          "actionRef": null,
+          "conditionRef": null,
+          "objectRef": null,
+          "outputShapeRef": null,
+          "outputNodeKey": null,
+          "imageSize": null,
+          "imageQuality": null,
+          "imageStyle": null,
+          "decisionSpec": null,
+          "calledWorkflowRef": null,
+          "mappings": [
+            {
+              "name": "sessionKeyPrefix",
+              "expression": "slack_",
+              "mode": "VALUE",
+              "sourceNodeKey": null,
+              "fieldKind": null,
+              "fieldElementKind": null,
+              "fieldObjectRef": null
+            },
+            {
+              "name": "sessionKey",
+              "expression": "trigger.threadTs",
+              "mode": "REFERENCE",
+              "sourceNodeKey": "trigger-slack",
+              "fieldKind": null,
+              "fieldElementKind": null,
+              "fieldObjectRef": null
+            }
+          ]
+        },
+        {
+          "key": "trigger-slack",
+          "kind": "TRIGGER",
+          "name": "Bot mentioned",
+          "description": null,
+          "outputName": null,
+          "orientation": null,
+          "shape": null,
+          "icon": "slack",
+          "x": 0.0,
+          "y": 0.0,
+          "yesLabel": null,
+          "noLabel": null,
+          "fallbackEnabled": false,
+          "streamOutput": false,
+          "retryAttempts": null,
+          "retryBackoffSeconds": null,
+          "retryMultiplier": null,
+          "retryMaxWaitSeconds": null,
+          "retryJitter": null,
+          "retryBudgetSeconds": null,
+          "repeatTimes": null,
+          "workflowOutput": false,
+          "timeoutSeconds": null,
+          "enabled": true,
+          "agentRef": null,
+          "triggerRef": "Slack agent: bot mentioned",
+          "actionRef": null,
+          "conditionRef": null,
+          "objectRef": null,
+          "outputShapeRef": null,
+          "outputNodeKey": null,
+          "imageSize": null,
+          "imageQuality": null,
+          "imageStyle": null,
+          "decisionSpec": null,
+          "calledWorkflowRef": null,
+          "mappings": []
+        }
+      ],
+      "edges": [
+        {
+          "source": "agent-slack",
+          "target": "action-respond",
+          "branch": null,
+          "option": null
+        },
+        {
+          "source": "session-thread",
+          "target": "agent-slack",
+          "branch": null,
+          "option": null
+        },
+        {
+          "source": "trigger-slack",
+          "target": "agent-slack",
+          "branch": null,
+          "option": null
+        }
+      ]
+    }
+  ]
+};
+
 export default class Slack extends OrknuxPlugin {
 
   id() {
@@ -2466,6 +2991,69 @@ it notifies nobody else.`,
    * as a list, and a function argument could only ever have been handed its
    * string. One action, kept small on purpose; the point is the contract.
    */
+  /**
+   * A session's transcript with Slack members named: an id - `U0123ABCD`, or
+   * Slack's own `<@U0123ABCD>` mention - is drawn as "Name (U0123ABCD)", the
+   * way the usage report names the people it counts. Presentation only: the
+   * server keeps the line as it was written. Asks through the plugin's
+   * configured Slack, each person once a page and no more than NAMED of them;
+   * one Slack does not know is left as it was.
+   */
+  /*
+   * The workflow templates this plugin brings, offered under Use template
+   * beside the installation's own.
+   */
+  templates() {
+    return [
+      {
+        name: 'Slack agent',
+        description:
+          'Answers whoever mentions the bot in Slack, in their thread, with one conversation per thread: ' +
+          'the mention trigger, an agent with the Slack reading tools, and Respond in Slack.',
+        envelope: SLACK_AGENT_TEMPLATE,
+      },
+    ];
+  }
+
+  decorators() {
+    return [
+      {
+        name: 'slackUserNames',
+        target: 'sessionEvent',
+        description: "Shows a Slack member's name beside their id in a session's transcript.",
+        run: (events, context) => {
+          const settings = (context && context.settings) || this.settings || {};
+          if (!settings.slack) return events.map(() => null);
+          const MEMBER = /<@([UW][A-Z0-9]{6,})(?:\|[^>]*)?>|\b([UW][A-Z0-9]{8,})\b/g;
+          const ids = [];
+          for (const one of events) {
+            for (const text of [one.actor, one.content, one.result]) {
+              if (typeof text !== 'string') continue;
+              for (const found of text.matchAll(MEMBER)) ids.push(found[1] || found[2]);
+            }
+          }
+          if (ids.length === 0) return events.map(() => null);
+          const names = namesFor(null, settings, ids, NAMED);
+          const named = (text) =>
+            typeof text !== 'string'
+              ? text
+              : text.replace(MEMBER, (whole, mention, bare) => {
+                  const id = mention || bare;
+                  const name = names.get(id);
+                  return name ? `${name} (${id})` : whole;
+                });
+          return events.map((one) => {
+            const actor = named(one.actor);
+            const content = named(one.content);
+            const result = named(one.result);
+            if (actor === one.actor && content === one.content && result === one.result) return null;
+            return { actor, content, result };
+          });
+        },
+      },
+    ];
+  }
+
   actions() {
     return [
       {
