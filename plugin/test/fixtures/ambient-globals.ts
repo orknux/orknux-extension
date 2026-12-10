@@ -123,4 +123,16 @@ export default class Probe extends OrknuxPlugin {
       },
     ];
   }
+
+  // A workflow template: an export, as the object or as its JSON text.
+  templates(): OrknuxTemplate[] {
+    return [
+      {
+        name: 'Answer a mention',
+        description: 'A Slack mention, answered by an agent in the thread.',
+        envelope: { formatVersion: 1, roots: [], components: [] },
+      },
+      { name: 'As text', envelope: '{"formatVersion":1,"components":[]}' },
+    ];
+  }
 }

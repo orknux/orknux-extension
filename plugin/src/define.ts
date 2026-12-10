@@ -10,6 +10,7 @@ import type {
   OrknuxActionDeclaration,
   OrknuxCapability,
   OrknuxConnectionTypeDeclaration,
+  OrknuxDecoratorDeclaration,
   OrknuxFunctionDeclaration,
   OrknuxFunctionInstance,
   OrknuxFunctionToolDeclaration,
@@ -22,6 +23,7 @@ import type {
   OrknuxPluginConstructor,
   OrknuxTypeInstance,
   OrknuxSkillInstance,
+  OrknuxTemplateDeclaration,
   OrknuxToolDeclaration,
   OrknuxToolInstance,
   OrknuxValueType,
@@ -171,6 +173,21 @@ export interface OrknuxPluginSpec {
   actions?: readonly OrknuxActionDeclaration[];
 
   /**
+   * How it changes what the server draws: code run over a page of a session's
+   * transcript on its way to the screen, answering how each line should look.
+   * Never what is stored. Leave it out for a plugin that draws nothing, which
+   * is nearly every one.
+   */
+  decorators?: readonly OrknuxDecoratorDeclaration[];
+
+  /**
+   * The workflow templates it brings: each a name, a description and the
+   * export it makes, offered under Use template. Leave it out for a plugin
+   * that brings none.
+   */
+  templates?: readonly OrknuxTemplateDeclaration[];
+
+  /**
    * The kinds of host it talks to, so a workspace can hold several of each by
    * name. A `connection` parameter naming one by its bare name receives the
    * connection's address and credential with the handle. Leave it out for a
@@ -215,6 +232,8 @@ export function definePlugin(spec: OrknuxPluginSpec): OrknuxPluginConstructor {
   const exported = spec.objects === undefined ? [] : [...spec.objects];
   const defined = spec.types === undefined ? [] : [...spec.types];
   const offeredToWorkflows = spec.actions === undefined ? [] : [...spec.actions];
+  const drawn = spec.decorators === undefined ? [] : [...spec.decorators];
+  const brought = spec.templates === undefined ? [] : [...spec.templates];
   const hosts = spec.connectionTypes === undefined ? [] : [...spec.connectionTypes];
 
   /*
@@ -273,6 +292,44 @@ export function definePlugin(spec: OrknuxPluginSpec): OrknuxPluginConstructor {
     acted.add(action.name);
   }
 
+  /*
+   * A decorator is a plain object for the same reason, and is held to the
+   * same two checks: a decorator with no `run` decorates nothing, and one
+   * named twice is refused by the load as a whole.
+   */
+  const decorated = new Set<string>();
+  for (const decorator of drawn) {
+    if (typeof decorator.run !== 'function') {
+      throw new Error(
+        `the decorator ${String(decorator.name)} has no run function; it is what the decorator does`,
+      );
+    }
+    if (decorated.has(decorator.name)) {
+      throw new Error(`it declares the decorator ${decorator.name} more than once`);
+    }
+    decorated.add(decorator.name);
+  }
+
+  /*
+   * A template is plain data, and is held to the two checks a mistake in one
+   * would otherwise wait for the upload to meet: one with no envelope makes
+   * nothing, and a name used twice - in any case, as the server compares them
+   * - is refused by the load as a whole.
+   */
+  const templated = new Set<string>();
+  for (const template of brought) {
+    if (template.envelope === undefined || template.envelope === null) {
+      throw new Error(
+        `the template ${String(template.name)} has no envelope; it is the export the template makes`,
+      );
+    }
+    const name = String(template.name).trim();
+    if (templated.has(name.toLowerCase())) {
+      throw new Error(`it declares the template ${name} more than once`);
+    }
+    templated.add(name.toLowerCase());
+  }
+
   return class extends OrknuxPlugin {
     override id(): string {
       return id;
@@ -321,6 +378,14 @@ export function definePlugin(spec: OrknuxPluginSpec): OrknuxPluginConstructor {
 
     override actions(): OrknuxActionDeclaration[] {
       return offeredToWorkflows.slice();
+    }
+
+    override decorators(): OrknuxDecoratorDeclaration[] {
+      return drawn.slice();
+    }
+
+    override templates(): OrknuxTemplateDeclaration[] {
+      return brought.slice();
     }
 
     override connectionTypes(): OrknuxConnectionTypeDeclaration[] {

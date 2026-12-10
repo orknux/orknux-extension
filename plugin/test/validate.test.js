@@ -2,13 +2,19 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 
 import {
+  DECORATOR_TARGETS,
   MAX_CONNECTION_GUIDE_CHARS,
+  MAX_DECORATORS,
   MAX_OPTIONS,
+  MAX_TEMPLATES,
+  MOST_TEMPLATE_CHARS,
   qualifiedName,
   validate,
   validateActions,
   validateCapabilities,
   validateConnectionTypes,
+  validateDecorators,
+  validateTemplates,
   validateFunctions,
   validateParameters,
   validatePermissions,
@@ -620,4 +626,128 @@ test('the same action twice is refused', () => {
     { name: 'respond', label: 'Reply again', parameters: [], outputs: [] },
   ]);
   assert.deepEqual(problems.map((one) => one.message), ['it declares the action respond more than once']);
+});
+
+/*
+ * The fifth surface. A decorator is judged by name and target only - its run
+ * never reaches a declaration - and the words are the server's, from the read
+ * in `PluginRunner` and `PluginDeclarations.validatedDecorators`.
+ */
+test('a decorator the server would take has nothing wrong with it', () => {
+  assert.deepEqual(DECORATOR_TARGETS, ['sessionEvent']);
+  assert.deepEqual(
+    validateDecorators([
+      { name: 'slackUserNames', target: 'sessionEvent', description: 'Names a member.' },
+      { name: '$plain_2', target: 'sessionEvent' },
+    ]),
+    [],
+  );
+  /* And through the whole: a plugin declaring one is a plugin the server takes. */
+  assert.deepEqual(
+    validate({
+      id: 'slack',
+      apiVersion: 1,
+      functions: [],
+      decorators: [{ name: 'slackUserNames', target: 'sessionEvent' }],
+    }),
+    [],
+  );
+});
+
+test('a decorator needs a usable name, declared once', () => {
+  const problems = validateDecorators([
+    { name: '  ', target: 'sessionEvent' },
+    { name: 'user names', target: 'sessionEvent' },
+    { name: '9lives', target: 'sessionEvent' },
+    { name: 'named', target: 'sessionEvent' },
+    { name: 'named', target: 'sessionEvent' },
+  ]);
+  assert.deepEqual(problems.map((one) => one.message), [
+    'a decorator has no name',
+    '"user names" is not a usable decorator name',
+    '"9lives" is not a usable decorator name',
+    'it declares the decorator named more than once',
+  ]);
+  assert.ok(problems.every((one) => one.part === 'decorators'));
+});
+
+test('a decorator says what it decorates, and it is something the server draws', () => {
+  const problems = validateDecorators([
+    { name: 'silent' },
+    { name: 'wide', target: 'workflow' },
+  ]);
+  assert.deepEqual(problems.map((one) => one.message), [
+    'the decorator silent does not say what it decorates',
+    'the decorator wide decorates workflow, which is nothing this server draws; it decorates sessionEvent',
+  ]);
+});
+
+test('more decorators than the server keeps is refused as a whole', () => {
+  const many = Array.from({ length: MAX_DECORATORS + 1 }, (_, at) => ({ name: `d${at}`, target: 'sessionEvent' }));
+  assert.equal(MAX_DECORATORS, 20);
+  assert.deepEqual(validateDecorators(many).map((one) => one.message), [
+    'decorators() declared more than 20 decorators',
+  ]);
+  assert.deepEqual(validateDecorators(many.slice(0, MAX_DECORATORS)), []);
+});
+
+/*
+ * The sixth surface. A template is judged by name and by the envelope's text -
+ * what is inside it is the server's importer's - and the words are the
+ * server's, from the read in `PluginRunner` and `PluginTemplates.validated`.
+ */
+const envelope = '{"formatVersion":1,"roots":[],"components":[]}';
+
+test('a template the server would take has nothing wrong with it', () => {
+  assert.deepEqual(
+    validateTemplates([
+      { name: 'Answer a mention', description: 'A mention, answered.', envelope },
+      { name: 'x'.repeat(120), envelope },
+    ]),
+    [],
+  );
+  assert.deepEqual(
+    validate({ id: 'slack', apiVersion: 1, functions: [], templates: [{ name: 'Answer a mention', envelope }] }),
+    [],
+  );
+});
+
+test('a template needs a name of 1 to 120 characters, declared once ignoring case', () => {
+  const problems = validateTemplates([
+    { name: '  ', envelope },
+    { name: 'x'.repeat(121), envelope },
+    { name: 'Answer', envelope },
+    { name: 'answer', envelope },
+  ]);
+  assert.deepEqual(problems.map((one) => one.message), [
+    'a template has no name',
+    `"${'x'.repeat(121)}" is not a usable template name; one is 1 to 120 characters`,
+    'it declares the template answer more than once',
+  ]);
+  assert.ok(problems.every((one) => one.part === 'templates'));
+});
+
+test('a template needs an envelope within the limit, that is a JSON object', () => {
+  const problems = validateTemplates([
+    { name: 'Empty' },
+    { name: 'Huge', envelope: 'x'.repeat(MOST_TEMPLATE_CHARS + 1) },
+    { name: 'Broken', envelope: '{"formatVersion":' },
+    { name: 'Listed', envelope: '[]' },
+  ]);
+  assert.deepEqual(problems.map((one) => one.message), [
+    'the template Empty has no envelope; it is the export the template makes',
+    'the template Huge is 200001 characters, and a template is at most 200000',
+    'the template Broken cannot be used: its envelope is not a JSON object',
+    'the template Listed cannot be used: its envelope is not a JSON object',
+  ]);
+});
+
+test('more templates than the server keeps is refused as a whole', () => {
+  const many = Array.from({ length: MAX_TEMPLATES + 1 }, (_, at) => ({ name: `t${at}`, envelope }));
+  assert.equal(MAX_TEMPLATES, 10);
+  assert.equal(MOST_TEMPLATE_CHARS, 200_000);
+  assert.deepEqual(validateTemplates(many).map((one) => one.message), [
+    'templates() declared more than 10 templates',
+  ]);
+  assert.deepEqual(validateTemplates(many.slice(0, MAX_TEMPLATES)), []);
 });

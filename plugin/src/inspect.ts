@@ -4,11 +4,13 @@ import { pathToFileURL } from 'node:url';
 
 import { OrknuxPlugin } from './contract.js';
 import { hostCrypto } from './hosted.js';
-import { MAX_SOURCE_BYTES } from './limits.js';
+import { DECORATOR_TARGETS, MAX_DECORATORS, MAX_SOURCE_BYTES, MAX_TEMPLATES, MOST_TEMPLATE_CHARS } from './limits.js';
 import type {
   DeclaredAction,
   DeclaredActionParam,
   DeclaredConnectionType,
+  DeclaredDecorator,
+  DeclaredTemplate,
   DeclaredFunction,
   DeclaredObject,
   DeclaredParam,
@@ -58,6 +60,8 @@ export interface Inspection extends Declaration {
   objects: DeclaredObject[];
   types: DeclaredType[];
   actions: DeclaredAction[];
+  decorators: DeclaredDecorator[];
+  templates: DeclaredTemplate[];
   connectionTypes: DeclaredConnectionType[];
   file: string;
   bytes: number;
@@ -256,6 +260,37 @@ export async function inspect(file: string): Promise<Inspection> {
   const actions = offeredToWorkflows.map((one) => readAction(one as Record<string, unknown>));
 
   /*
+   * The decorators, read as the loader reads them - which judges more here
+   * than it does of an action: the count, and whether the target is one this
+   * server draws, are refused at the read rather than left to validation,
+   * because the server refuses them there and `check` should say so in the
+   * same place. A plugin with no `decorators` member declares none.
+   */
+  const drawn = typeof held['decorators'] === 'function' ? answer('decorators') : [];
+  if (!Array.isArray(drawn)) {
+    throw new NotAPluginError('decorators() did not answer with an array');
+  }
+  if (drawn.length > MAX_DECORATORS) {
+    throw new NotAPluginError(`decorators() declared more than ${MAX_DECORATORS} decorators`);
+  }
+  const decorators = drawn.map((one) => readDecorator(one as Record<string, unknown>));
+
+  /*
+   * The workflow templates, read as the loader reads them: the count, a name,
+   * an envelope, and that it can be written as JSON within the limit are
+   * refused at the read, in the loader's words. The envelope is carried as the
+   * text the server would keep. A plugin with no `templates` member brings none.
+   */
+  const brought = typeof held['templates'] === 'function' ? answer('templates') : [];
+  if (!Array.isArray(brought)) {
+    throw new NotAPluginError('templates() did not answer with an array');
+  }
+  if (brought.length > MAX_TEMPLATES) {
+    throw new NotAPluginError(`templates() declared more than ${MAX_TEMPLATES} templates`);
+  }
+  const templates = brought.map((one) => readTemplate(one as Record<string, unknown>));
+
+  /*
    * The kinds of host it talks to. Asked only of a plugin that has the method,
    * as the loader asks: the sandbox's class carries no default, so a plugin
    * written before these existed is read as declaring none.
@@ -279,6 +314,8 @@ export async function inspect(file: string): Promise<Inspection> {
     objects,
     types,
     actions,
+    decorators,
+    templates,
     connectionTypes,
     file,
     bytes: source.byteLength,
@@ -474,6 +511,42 @@ function readAction(declared: Record<string, unknown>): DeclaredAction {
     parameters: parameters.map((one) => readActionParam(one as Record<string, unknown>, name, 'parameter')),
     outputs: outputs.map((one) => readActionParam(one as Record<string, unknown>, name, 'output')),
   };
+}
+
+function readDecorator(declared: Record<string, unknown>): DeclaredDecorator {
+  const name = text(declared, 'name') ?? refuse('a decorator has no name');
+  const target = text(declared, 'target') ?? refuse(`the decorator ${name} does not say what it decorates`);
+  if (!(DECORATOR_TARGETS as readonly string[]).includes(target)) {
+    refuse(
+      `the decorator ${name} decorates ${target}, which is nothing this server draws; ` +
+        `it decorates ${DECORATOR_TARGETS.join(', ')}`,
+    );
+  }
+  if (typeof declared['run'] !== 'function') {
+    refuse(`the decorator ${name} has no run function; it is what the decorator does`);
+  }
+  return { name, target, description: text(declared, 'description') ?? null };
+}
+
+function readTemplate(declared: Record<string, unknown>): DeclaredTemplate {
+  const name = text(declared, 'name') ?? refuse('a template has no name');
+  const given = declared['envelope'];
+  if (given === undefined || given === null) {
+    refuse(`the template ${name} has no envelope; it is the export the template makes`);
+  }
+  let envelope: unknown;
+  try {
+    envelope = typeof given === 'string' ? given : JSON.stringify(given);
+  } catch {
+    envelope = undefined;
+  }
+  if (typeof envelope !== 'string') {
+    refuse(`the template ${name} has an envelope that cannot be written as JSON`);
+  }
+  if (envelope.length > MOST_TEMPLATE_CHARS) {
+    refuse(`the template ${name} is ${envelope.length} characters, and a template is at most ${MOST_TEMPLATE_CHARS}`);
+  }
+  return { name, description: text(declared, 'description') ?? null, envelope };
 }
 
 function readActionParam(

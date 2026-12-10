@@ -4,6 +4,7 @@ import type {
   CAPABILITIES,
   CONNECTION,
   CONNECTION_TYPES,
+  DECORATOR_TARGETS,
   MAIL_SECURITIES,
   OrknuxPresetBase,
   PARAMETER_TYPES,
@@ -765,6 +766,139 @@ export interface OrknuxActionDeclaration {
   ) => unknown;
 }
 
+/** What a decorator may decorate; see `DECORATOR_TARGETS`. */
+export type OrknuxDecoratorTarget = (typeof DECORATOR_TARGETS)[number];
+
+/** What kind of line of a session's transcript a `sessionEvent` is. */
+export type SessionEventKind =
+  | 'AGENT'
+  | 'TOOL'
+  | 'USER'
+  | 'SYSTEM'
+  | 'THINKING'
+  | 'NOTE'
+  | 'AGENT_DETAILS';
+
+/**
+ * One line of a session's transcript, as a `sessionEvent` decorator is handed
+ * it: the words as they were stored, which is all a decorator ever sees,
+ * whatever another plugin's decorator made of them.
+ */
+export interface SessionEventItem {
+  readonly id: number;
+  readonly kind: SessionEventKind;
+  /** Who said it: the agent, the tool, the person. */
+  readonly actor: string;
+  readonly content: string | null;
+  /** What a tool answered, on a tool line. */
+  readonly result: string | null;
+}
+
+/**
+ * What a `sessionEvent` decorator changes about one line. A field left out -
+ * or anything but a string - is drawn as it was, so a decorator says only
+ * what it changed and cannot blank a line by accident.
+ */
+export interface SessionEventDecoration {
+  actor?: string | null;
+  content?: string | null;
+  result?: string | null;
+}
+
+/**
+ * What a decorator's `run` is told about where it is running.
+ *
+ * `settings` is the same frozen object `this.settings` is, put here as well
+ * for the reason an action's context carries it: a `run` written as an arrow
+ * function has no `this` of its own.
+ */
+export interface OrknuxDecoratorContext {
+  readonly settings: OrknuxSettings;
+  readonly workspaceId: number;
+  readonly target: OrknuxDecoratorTarget;
+}
+
+/**
+ * A decorator, as it is written: code that changes how something the server
+ * draws is presented, and never what is stored.
+ *
+ * A fifth surface, and the only one with no caller in the usual sense. Nothing
+ * asks for a decorator; the server runs it over each page of its `target` on
+ * the way to the screen - for `sessionEvent`, the lines of a session's
+ * transcript - so the Slack plugin can draw a member's id as "Name
+ * (U0123ABCD)" while what an agent reads, a search finds and an export carries
+ * stays the id that was written. That is why it answers a change per line
+ * rather than new lines: the transcript is the server's, and a decorator may
+ * only say how one of its lines looks.
+ *
+ * `run` answers a list as long as the one it was handed, possibly as a
+ * Promise: `null` leaves that line as it was, an object changes the `actor`,
+ * `content` or `result` it names. A decorator that throws, is slow or answers
+ * something else leaves the whole page as it was - the transcript is never
+ * refused over its decoration - so a failure shows up as nothing happening,
+ * and in the server's log.
+ *
+ * A plain object rather than a constructor, like an action: the server judges
+ * the shape when the plugin is loaded.
+ */
+export interface OrknuxDecoratorDeclaration {
+  /** An identifier, unique among the plugin's decorators. */
+  name: string;
+  /** What it decorates. */
+  target: OrknuxDecoratorTarget;
+  description?: string;
+  /** What it does: one answer per item, `null` for a line it leaves alone. */
+  run: (
+    this: OrknuxRunContext | void,
+    items: readonly SessionEventItem[],
+    context: OrknuxDecoratorContext,
+  ) =>
+    | readonly (SessionEventDecoration | null)[]
+    | Promise<readonly (SessionEventDecoration | null)[]>;
+}
+
+/**
+ * A component export, as the server's Export writes one and its import reads
+ * one back. Only the outer fields are named: what is inside `components` is
+ * the server's format, judged by the server's importer when the plugin is
+ * loaded, and this package has no copy of it to drift.
+ */
+export interface OrknuxTemplateEnvelope {
+  formatVersion: number;
+  producedBy?: string;
+  exportedAt?: string;
+  depth?: string;
+  roots?: readonly unknown[];
+  requires?: unknown;
+  components?: readonly unknown[];
+  readonly [field: string]: unknown;
+}
+
+/**
+ * A workflow template, as it is written: a name, a description and the export
+ * it makes.
+ *
+ * A sixth surface, and the only one with no code in it. Using the template
+ * imports `envelope` - a workflow with its trigger, agents and actions - into
+ * the workspace it is used in, exactly as an administrator's own template
+ * would be; a model or a connection it names but does not carry is chosen by
+ * whoever uses it. The easiest way to write one is to build the workflow on a
+ * server, Export it, and paste what that wrote.
+ *
+ * `envelope` may be the object or its JSON text. Either way it is kept as
+ * text, at most `MOST_TEMPLATE_CHARS` characters of it, and the server's
+ * importer reads it before the plugin is kept: a template that could never be
+ * used is refused at the load rather than at a Use button.
+ */
+export interface OrknuxTemplateDeclaration {
+  /** What the picker shows; unique among the plugin's templates, ignoring case. At most 120 characters. */
+  name: string;
+  /** A sentence on what it makes. The server keeps the first 1000 characters. */
+  description?: string;
+  /** The export it makes, as the object or its JSON text. */
+  envelope: OrknuxTemplateEnvelope | string;
+}
+
 /** What a plugin answers when the server asks it what it is. */
 export interface OrknuxPluginInstance {
   /** What this plugin calls itself, and the prefix on everything it declares. */
@@ -818,6 +952,12 @@ export interface OrknuxPluginInstance {
 
   /** The workflow actions it offers, for an Action node to be pointed at. */
   actions(): OrknuxActionDeclaration[];
+
+  /** How it changes what the server draws - never what it stores. */
+  decorators(): OrknuxDecoratorDeclaration[];
+
+  /** The workflow templates it brings, offered under Use template. */
+  templates(): OrknuxTemplateDeclaration[];
 
   /** What the workspace answered its parameters with, for the length of a call. */
   readonly settings: OrknuxSettings;

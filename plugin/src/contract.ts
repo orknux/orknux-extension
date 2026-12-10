@@ -3,6 +3,7 @@ import type {
   OrknuxActionDeclaration,
   OrknuxCapability,
   OrknuxConnectionTypeDeclaration,
+  OrknuxDecoratorDeclaration,
   OrknuxFunctionDeclaration,
   OrknuxFunctionInstance,
   OrknuxFunctionToolDeclaration,
@@ -17,6 +18,7 @@ import type {
   OrknuxSettings,
   OrknuxSkillDeclaration,
   OrknuxSkillInstance,
+  OrknuxTemplateDeclaration,
   OrknuxToolDeclaration,
   OrknuxToolInstance,
   OrknuxTypeDeclaration,
@@ -108,6 +110,14 @@ class OrknuxPluginFallback {
   }
 
   actions(): OrknuxActionDeclaration[] {
+    return [];
+  }
+
+  decorators(): OrknuxDecoratorDeclaration[] {
+    return [];
+  }
+
+  templates(): OrknuxTemplateDeclaration[] {
     return [];
   }
 }
@@ -679,6 +689,32 @@ declare abstract class OrknuxPluginContract {
    * anything else under `result`.
    */
   actions(): OrknuxActionDeclaration[];
+
+  /**
+   * What it changes about how the server presents something, never about
+   * what is stored. Each is `{ name, target, description, run(items, context)
+   * }`: `target` is what it decorates - `sessionEvent`, the lines of a
+   * session's transcript - and `run` is handed a page of them, each `{ id,
+   * kind, actor, content, result }`, with a context carrying `settings` and
+   * the `workspaceId`. It answers a list as long as the one it was handed:
+   * null leaves a line as it was, an object changes the `actor`, `content` or
+   * `result` it names. Defaults to none.
+   *
+   * Presentation rather than data because what an agent reads, a search finds
+   * and an export carries has to be the line as it was written; a decorator
+   * can make an id readable without anybody's transcript being rewritten.
+   */
+  decorators(): OrknuxDecoratorDeclaration[];
+
+  /**
+   * The workflow templates this plugin brings, offered beside the
+   * installation's own under Use template. Each is `{ name, description?,
+   * envelope }`: `envelope` is an export of what the template makes - a
+   * workflow with its trigger, agents and actions - as Export writes it,
+   * given as the object or its JSON text. What it names but does not carry,
+   * a model or a connection, is chosen by whoever uses it. Defaults to none.
+   */
+  templates(): OrknuxTemplateDeclaration[];
 
   /**
    * The kinds of host this plugin talks to, each `{ name, label, description,

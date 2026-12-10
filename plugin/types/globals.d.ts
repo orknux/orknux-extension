@@ -1200,6 +1200,36 @@ declare abstract class OrknuxPlugin {
   actions(): OrknuxAction[];
 
   /**
+   * What this plugin changes about how the server draws something, never
+   * about what it stores. Defaults to none.
+   *
+   * A fifth surface, and one nothing calls on purpose: the server runs each
+   * decorator over every page of its `target` on the way to the screen. For
+   * `sessionEvent`, the lines of a session's transcript, `run(items,
+   * context)` is handed the page — each `{ id, kind, actor, content, result }`
+   * as it was stored — and answers a list as long as it, possibly as a
+   * Promise: `null` leaves a line as it was, an object changes the `actor`,
+   * `content` or `result` it names. What an agent reads, a search finds and
+   * an export carries is still the line as written, which is why a decorator
+   * can make an id readable without rewriting anybody's transcript. One that
+   * throws or is slow leaves its page as it was.
+   */
+  decorators(): OrknuxDecorator[];
+
+  /**
+   * The workflow templates this plugin brings, offered beside the
+   * installation's own under Use template. Defaults to none.
+   *
+   * Each is `{ name, description?, envelope }`: `envelope` is an export of
+   * what the template makes — a workflow with its trigger, agents and actions
+   * — as Export writes it, given as the object or its JSON text. Using the
+   * template imports it; a model or a connection it names but does not carry
+   * is chosen by whoever uses it. At most 10, each envelope at most 200000
+   * characters as JSON, names unique ignoring case.
+   */
+  templates(): OrknuxTemplate[];
+
+  /**
    * The kinds of host this plugin talks to, so a workspace can hold several
    * connections of each — two Prometheus servers, two wikis — labelled by
    * you rather than all reading as "HTTP". Each is an HTTP connection (a URL,
@@ -1484,4 +1514,83 @@ interface OrknuxAction {
   outputs?: OrknuxActionOutput[];
   /** What it does. `input` is keyed by parameter name; arrays stay arrays. */
   run: (input: Record<string, unknown>, context: OrknuxActionContext) => unknown;
+}
+
+/** One line of a session's transcript, as a `sessionEvent` decorator is handed it: as stored. */
+interface SessionEventItem {
+  readonly id: number;
+  readonly kind: 'AGENT' | 'TOOL' | 'USER' | 'SYSTEM' | 'THINKING' | 'NOTE' | 'AGENT_DETAILS';
+  /** Who said it: the agent, the tool, the person. */
+  readonly actor: string;
+  readonly content: string | null;
+  /** What a tool answered, on a tool line. */
+  readonly result: string | null;
+}
+
+/**
+ * What a `sessionEvent` decorator changes about one line. A field left out —
+ * or anything but a string — is drawn as it was, so a decorator says only what
+ * it changed and cannot blank a line by accident.
+ */
+interface SessionEventDecoration {
+  actor?: string | null;
+  content?: string | null;
+  result?: string | null;
+}
+
+/** What a decorator's `run` is told about where it is running. */
+interface OrknuxDecoratorContext {
+  /** What this workspace set the plugin's parameters to — the same object `this.settings` is. */
+  settings: Readonly<
+    Record<string, string | number | boolean | OrknuxConnection<ConnectionType> | undefined>
+  >;
+  workspaceId: number;
+  target: 'sessionEvent';
+}
+
+/**
+ * A decorator a plugin declares; see `decorators()`. A plain object, like an
+ * action: there is no constructor, and the server judges the shape when the
+ * plugin is loaded.
+ */
+interface OrknuxDecorator {
+  /** An identifier, unique among the plugin's decorators. */
+  name: string;
+  /** What it decorates: the lines of a session's transcript is the only target there is. */
+  target: 'sessionEvent';
+  description?: string;
+  /** One answer per item, `null` for a line it leaves alone. */
+  run: (
+    items: readonly SessionEventItem[],
+    context: OrknuxDecoratorContext,
+  ) => (SessionEventDecoration | null)[] | Promise<(SessionEventDecoration | null)[]>;
+}
+
+/**
+ * A component export, as Export writes one. Only the outer fields are named:
+ * what is inside `components` is the server's to read.
+ */
+interface OrknuxTemplateEnvelope {
+  formatVersion: number;
+  producedBy?: string;
+  exportedAt?: string;
+  depth?: string;
+  roots?: readonly unknown[];
+  requires?: unknown;
+  components?: readonly unknown[];
+  readonly [field: string]: unknown;
+}
+
+/**
+ * A workflow template a plugin brings; see `templates()`. Plain data: the
+ * server writes the envelope as JSON text, reads it with its importer, and
+ * refuses the plugin at the load if it could never be used.
+ */
+interface OrknuxTemplate {
+  /** What the picker shows; unique among the plugin's templates, ignoring case. At most 120 characters. */
+  name: string;
+  /** A sentence on what it makes. The server keeps the first 1000 characters. */
+  description?: string;
+  /** The export it makes, as the object or its JSON text. */
+  envelope: OrknuxTemplateEnvelope | string;
 }

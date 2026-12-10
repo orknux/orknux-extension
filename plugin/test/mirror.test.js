@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile } from 'node:fs/promises';
+import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { test } from 'node:test';
 
-import { bundle, inspect } from '../dist/tooling.js';
+import { bundle, inspect, NotAPluginError } from '../dist/tooling.js';
 
 /**
  * That everything declared is also read.
@@ -100,6 +100,26 @@ test('every optional field a plugin may declare survives being inspected', async
     },
   ]);
 
+  /* Decorators: a target each, a description where one was given, and no run - a function does not cross. */
+  assert.deepEqual(seen.decorators, [
+    {
+      name: 'described',
+      target: 'sessionEvent',
+      description: 'A decorator with its description filled in.',
+    },
+    { name: 'plain', target: 'sessionEvent', description: null },
+  ]);
+
+  /* Templates: the envelope written as the text the server keeps, whichever way it was given. */
+  assert.deepEqual(seen.templates, [
+    {
+      name: 'Described',
+      description: 'A template with its description filled in, its envelope an object.',
+      envelope: '{"formatVersion":1,"roots":[],"components":[]}',
+    },
+    { name: 'Plain', description: null, envelope: '{"formatVersion":1,"components":[]}' },
+  ]);
+
   /* A kind of host, and a parameter naming it by its bare name. */
   assert.deepEqual(seen.connectionTypes, [
     {
@@ -174,5 +194,123 @@ test('no field is declared in the contract that inspect has no line for', async 
     missing,
     [],
     `inspect.ts has no line for: ${missing.join(', ')} — a declared field nothing reads is inert`,
+  );
+});
+
+/*
+ * A decorator is judged at the read, where the loader judges it - the count,
+ * a name, a target this server draws and a run - so each refusal is put
+ * through `inspect` here in the loader's own sentence.
+ */
+async function decorating(body) {
+  const directory = await mkdtemp(join(tmpdir(), 'orknux-decorating-'));
+  const file = join(directory, 'plugin.js');
+  await writeFile(
+    file,
+    `export default class Decorating extends OrknuxPlugin {
+       id() { return 'decorating'; }
+       apiVersion() { return 1; }
+       decorators() { ${body} }
+     }`,
+  );
+  return file;
+}
+
+async function refusedWith(body, reason) {
+  await assert.rejects(() => decorating(body).then(inspect), (failure) => {
+    assert.ok(failure instanceof NotAPluginError);
+    assert.equal(failure.message, `That file is not a usable plugin: ${reason}`);
+    return true;
+  });
+}
+
+test('a plugin without decorators() declares none', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'orknux-decorating-'));
+  const file = join(directory, 'plugin.js');
+  await writeFile(
+    file,
+    `export default class Bare extends OrknuxPlugin { id() { return 'bare'; } apiVersion() { return 1; } }`,
+  );
+  assert.deepEqual((await inspect(file)).decorators, []);
+});
+
+test('decorators() is refused at the read in the loader\'s words', async () => {
+  const run = 'run: (items) => items.map(() => null)';
+  await refusedWith('return {};', 'decorators() did not answer with an array');
+  await refusedWith(
+    `return Array.from({ length: 21 }, (_, at) => ({ name: 'd' + at, target: 'sessionEvent', ${run} }));`,
+    'decorators() declared more than 20 decorators',
+  );
+  await refusedWith(`return [{ target: 'sessionEvent', ${run} }];`, 'a decorator has no name');
+  await refusedWith(`return [{ name: 'named', ${run} }];`, 'the decorator named does not say what it decorates');
+  await refusedWith(
+    `return [{ name: 'named', target: 'workflow', ${run} }];`,
+    'the decorator named decorates workflow, which is nothing this server draws; it decorates sessionEvent',
+  );
+  await refusedWith(
+    `return [{ name: 'named', target: 'sessionEvent' }];`,
+    'the decorator named has no run function; it is what the decorator does',
+  );
+});
+
+/*
+ * A template is judged at the read too - the count, a name, an envelope, and
+ * that it can be written as JSON within the limit - in the loader's sentence.
+ */
+async function templating(body) {
+  const directory = await mkdtemp(join(tmpdir(), 'orknux-templating-'));
+  const file = join(directory, 'plugin.js');
+  await writeFile(
+    file,
+    `export default class Templating extends OrknuxPlugin {
+       id() { return 'templating'; }
+       apiVersion() { return 1; }
+       templates() { ${body} }
+     }`,
+  );
+  return file;
+}
+
+async function templateRefusedWith(body, reason) {
+  await assert.rejects(() => templating(body).then(inspect), (failure) => {
+    assert.ok(failure instanceof NotAPluginError);
+    assert.equal(failure.message, `That file is not a usable plugin: ${reason}`);
+    return true;
+  });
+}
+
+test('a plugin without templates() brings none', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'orknux-templating-'));
+  const file = join(directory, 'plugin.js');
+  await writeFile(
+    file,
+    `export default class Bare extends OrknuxPlugin { id() { return 'bare'; } apiVersion() { return 1; } }`,
+  );
+  assert.deepEqual((await inspect(file)).templates, []);
+});
+
+test('templates() is refused at the read in the loader\'s words', async () => {
+  const envelope = "envelope: { formatVersion: 1, components: [] }";
+  await templateRefusedWith('return {};', 'templates() did not answer with an array');
+  await templateRefusedWith(
+    `return Array.from({ length: 11 }, (_, at) => ({ name: 't' + at, ${envelope} }));`,
+    'templates() declared more than 10 templates',
+  );
+  await templateRefusedWith(`return [{ ${envelope} }];`, 'a template has no name');
+  await templateRefusedWith(
+    `return [{ name: 'Empty' }];`,
+    'the template Empty has no envelope; it is the export the template makes',
+  );
+  await templateRefusedWith(
+    `const looped = { formatVersion: 1 }; looped.self = looped; return [{ name: 'Looped', envelope: looped }];`,
+    'the template Looped has an envelope that cannot be written as JSON',
+  );
+  await templateRefusedWith(
+    `return [{ name: 'Unwritable', envelope: () => 1 }];`,
+    'the template Unwritable has an envelope that cannot be written as JSON',
+  );
+  await templateRefusedWith(
+    `return [{ name: 'Huge', envelope: 'x'.repeat(200001) }];`,
+    'the template Huge is 200001 characters, and a template is at most 200000',
   );
 });

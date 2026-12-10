@@ -4,6 +4,7 @@ import {
   CAPABILITIES,
   CONNECTION,
   CONNECTION_TYPES,
+  DECORATOR_TARGETS,
   IDENTIFIER,
   LIBRARY_PATH,
   MAX_ACTIONS,
@@ -11,6 +12,10 @@ import {
   MAX_CONNECTION_GUIDE_CHARS,
   MAX_CONNECTION_FIELDS,
   MAX_CONNECTION_TYPES,
+  MAX_DECORATORS,
+  MAX_TEMPLATES,
+  MAX_TEMPLATE_NAME_CHARS,
+  MOST_TEMPLATE_CHARS,
   MAIL_SECURITIES,
   PRESET_CREDENTIALS,
   PRESET_FIELDS,
@@ -141,6 +146,10 @@ export interface Declaration {
   types?: DeclaredType[];
   /** The workflow actions it offers; optional for the same reason. */
   actions?: DeclaredAction[];
+  /** What it changes about how the server draws something; optional for the same reason. */
+  decorators?: DeclaredDecorator[];
+  /** The workflow templates it brings; optional for the same reason. */
+  templates?: DeclaredTemplate[];
   /** The kinds of host it talks to; optional for the same reason. */
   connectionTypes?: DeclaredConnectionType[];
 }
@@ -227,6 +236,32 @@ export interface DeclaredAction {
   outputs: DeclaredActionParam[];
 }
 
+/**
+ * One decorator, as the plugin wrote it.
+ *
+ * Whether `run` was a function is the inspection's refusal, as it is for an
+ * action's - a declaration without one never reaches here, and a function
+ * would not survive being stored anyway.
+ */
+export interface DeclaredDecorator {
+  name: string;
+  /** What it decorates: one of `DECORATOR_TARGETS`. */
+  target: string;
+  description?: string | null;
+}
+
+/**
+ * One workflow template, as it reaches the loader: the envelope already
+ * written as JSON text, whichever way the plugin gave it, because text is what
+ * the server keeps and what its limit is counted in.
+ */
+export interface DeclaredTemplate {
+  name: string;
+  description?: string | null;
+  /** The component export it makes, as JSON text. */
+  envelope: string;
+}
+
 /** Something that would stop this plugin being accepted. */
 export interface Problem {
   /** Which of the plugin's answers it came from, for grouping in a report. */
@@ -243,6 +278,8 @@ export interface Problem {
     | 'objects'
     | 'types'
     | 'actions'
+    | 'decorators'
+    | 'templates'
     | 'connectionTypes';
   message: string;
 }
@@ -293,6 +330,8 @@ export function validate(declared: Declaration): Problem[] {
     ...validateObjects(declared.objects ?? []),
     ...validateTypes(declared.types ?? []),
     ...validateActions(declared.actions ?? []),
+    ...validateDecorators(declared.decorators ?? []),
+    ...validateTemplates(declared.templates ?? []),
     ...validateConnectionTypes(declared.connectionTypes ?? []),
   ];
 }
@@ -442,6 +481,113 @@ function validatePreset(name: string, kind: DeclaredConnectionType, refuse: (mes
       }
     }
   }
+}
+
+/**
+ * The decorators, held to what the loader holds them to.
+ *
+ * The wording is the server's: the count, a name and a target that is one it
+ * draws from the read in `PluginRunner`, and a usable name declared once from
+ * `PluginDeclarations.validatedDecorators`. Judged here as well as in
+ * `inspect` because a declaration may be handed over as written rather than
+ * inspected, and the name is what the server finds the decorator by when it
+ * runs it - one declared twice would run whichever came first.
+ */
+export function validateDecorators(declared: DeclaredDecorator[]): Problem[] {
+  const problems: Problem[] = [];
+  const refuse = (message: string): void => {
+    problems.push({ part: 'decorators', message });
+  };
+
+  if (declared.length > MAX_DECORATORS) {
+    refuse(`decorators() declared more than ${MAX_DECORATORS} decorators`);
+    return problems;
+  }
+
+  const names = new Set<string>();
+  for (const decorator of declared) {
+    const name = typeof decorator?.name === 'string' ? decorator.name.trim() : '';
+    if (name.length === 0) {
+      refuse('a decorator has no name');
+      continue;
+    }
+    if (!IDENTIFIER.test(name)) {
+      refuse(`"${name}" is not a usable decorator name`);
+      continue;
+    }
+    if (names.has(name)) refuse(`it declares the decorator ${name} more than once`);
+    names.add(name);
+
+    const target = typeof decorator.target === 'string' ? decorator.target.trim() : '';
+    if (target.length === 0) {
+      refuse(`the decorator ${name} does not say what it decorates`);
+    } else if (!(DECORATOR_TARGETS as readonly string[]).includes(target)) {
+      refuse(
+        `the decorator ${name} decorates ${target}, which is nothing this server draws; ` +
+          `it decorates ${DECORATOR_TARGETS.join(', ')}`,
+      );
+    }
+  }
+  return problems;
+}
+
+/**
+ * The workflow templates, held to what the loader holds them to.
+ *
+ * The wording is the server's: the count, a name, an envelope and its size
+ * from the read in `PluginRunner`, and a name of 1 to 120 characters declared
+ * once - ignoring case - from `PluginTemplates.validated`. What is inside the
+ * envelope is the server's importer's to judge, and is not repeated here past
+ * whether it is a JSON object at all: a copy of the export format in this
+ * package would be a second one to keep in step.
+ */
+export function validateTemplates(declared: DeclaredTemplate[]): Problem[] {
+  const problems: Problem[] = [];
+  const refuse = (message: string): void => {
+    problems.push({ part: 'templates', message });
+  };
+
+  if (declared.length > MAX_TEMPLATES) {
+    refuse(`templates() declared more than ${MAX_TEMPLATES} templates`);
+    return problems;
+  }
+
+  const names = new Set<string>();
+  for (const template of declared) {
+    const name = typeof template?.name === 'string' ? template.name.trim() : '';
+    if (name.length === 0) {
+      refuse('a template has no name');
+      continue;
+    }
+    if (name.length > MAX_TEMPLATE_NAME_CHARS) {
+      refuse(`"${template.name}" is not a usable template name; one is 1 to ${MAX_TEMPLATE_NAME_CHARS} characters`);
+      continue;
+    }
+    if (names.has(name.toLowerCase())) refuse(`it declares the template ${name} more than once`);
+    names.add(name.toLowerCase());
+
+    const envelope = template.envelope;
+    if (typeof envelope !== 'string' || envelope.length === 0) {
+      refuse(`the template ${name} has no envelope; it is the export the template makes`);
+      continue;
+    }
+    if (envelope.length > MOST_TEMPLATE_CHARS) {
+      refuse(
+        `the template ${name} is ${envelope.length} characters, and a template is at most ${MOST_TEMPLATE_CHARS}`,
+      );
+      continue;
+    }
+    let read: unknown;
+    try {
+      read = JSON.parse(envelope);
+    } catch {
+      read = undefined;
+    }
+    if (read === null || typeof read !== 'object' || Array.isArray(read)) {
+      refuse(`the template ${name} cannot be used: its envelope is not a JSON object`);
+    }
+  }
+  return problems;
 }
 
 /**

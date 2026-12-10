@@ -366,6 +366,45 @@ take it - that remembers which preset it came from, so the list shows the label.
 - A server that predates presets reads one as a kind of HTTP host wearing its
   label, so a plugin declaring one says which server it needs.
 
+## Templates, for workflows to start from
+
+`templates()` brings workflows somebody can start from. Each is offered beside
+the installation's own templates under Use template, and using one imports it
+into the workspace - a workflow with its trigger, agents and actions - exactly
+as an administrator's own template would be.
+
+```js
+import answering from './answer-a-mention.json' with { type: 'json' };
+
+templates() {
+  return [{
+    name: 'Answer a mention',
+    description: 'A Slack mention, answered by an agent in the thread.',
+    envelope: answering,
+  }];
+}
+```
+
+- `envelope` is a component export, exactly as Export writes one - `{
+  formatVersion, producedBy, exportedAt, depth, roots, requires, components }`
+  - given as the object or as its JSON text. The easy way to write one is to
+  build the workflow on a server, Export it, and keep the file beside the
+  plugin.
+- A model or a connection the workflow names but the envelope does not carry
+  is chosen by whoever uses the template, so a template should not try to
+  carry a credential.
+- At most `MAX_TEMPLATES` (10), each envelope at most `MOST_TEMPLATE_CHARS`
+  (200000) characters once written as JSON. A name is 1 to 120 characters and
+  unique among the plugin's templates ignoring case; a description past 1000
+  characters is cut, not refused.
+- The server reads every envelope with its importer before it keeps the
+  plugin, so one it could never use is refused at the upload, not at a Use
+  button. `check` reads that the envelope is a JSON object within the limit;
+  what is inside it is the server's to judge.
+- A name another template on the server already has is not taken from it: the
+  plugin's is called "Name (Plugin)" instead. Loading the plugin again replaces
+  its templates whole, and removing it removes them.
+
 ## Permissions
 
 The sandbox hands out very little JavaScript, on purpose, and a bundle written

@@ -238,6 +238,47 @@ export const MAX_ACTION_PARAMETERS = 30;
  */
 export const ACTION_VALUE_TYPES = ['string', 'number', 'boolean', 'array', 'object'] as const;
 
+/**
+ * Decorators a plugin may declare. Each one is asked about every page of what
+ * it decorates while somebody is looking at it, so a plugin with more than
+ * this is slowing a screen down rather than improving it. `MAX_DECORATORS` in
+ * `PluginRunner`.
+ */
+export const MAX_DECORATORS = 20;
+
+/**
+ * What a decorator may decorate: the lines of a session's transcript, and
+ * nothing else yet. A target is something the server draws and knows how to
+ * hand over a page of, so a new one is the server's to add before it is a
+ * plugin's to name. `DECORATOR_TARGETS` in `PluginRunner`.
+ */
+export const DECORATOR_TARGETS = ['sessionEvent'] as const;
+
+/**
+ * Workflow templates a plugin may bring. Each is offered beside the
+ * installation's own under Use template, so a plugin with more than this is
+ * filling a picker rather than helping somebody start. `MAX_TEMPLATES` in
+ * `PluginRunner`.
+ */
+export const MAX_TEMPLATES = 10;
+
+/**
+ * A template's envelope at most, in characters once written as JSON: a
+ * workflow with its trigger, agents and actions, not a workspace.
+ * `MOST_TEMPLATE_CHARS` in `PluginRunner`.
+ */
+export const MOST_TEMPLATE_CHARS = 200_000;
+
+/** A template's name at most, in characters: the template table's own limit. `MOST_NAME` in `PluginTemplates`. */
+export const MAX_TEMPLATE_NAME_CHARS = 120;
+
+/**
+ * A template's description at most, in characters. Not a refusal: the server
+ * keeps the first this many and drops the rest. `MOST_DESCRIPTION` in
+ * `PluginTemplates`.
+ */
+export const MAX_TEMPLATE_DESCRIPTION_CHARS = 1000;
+
 /** What a type is underneath: one of the three a workspace variable can hold. `BASES` in `PluginDeclarations`. */
 export const TYPE_BASES = ['string', 'number', 'boolean'] as const;
 

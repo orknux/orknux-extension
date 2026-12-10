@@ -232,6 +232,34 @@ async function report(file: string): Promise<number> {
     }
   }
 
+  /*
+   * The fifth surface: what it changes about how the server draws something.
+   * Shown with its target, because that is the whole of where it runs.
+   */
+  if (inspected.decorators.length > 0) {
+    process.stdout.write('\n  It decorates:\n');
+    for (const decorator of inspected.decorators) {
+      process.stdout.write(`    ${decorator.name}  (${decorator.target})\n`);
+      if (decorator.description !== null && decorator.description !== undefined) {
+        process.stdout.write(`        ${decorator.description}\n`);
+      }
+    }
+  }
+
+  /*
+   * The sixth surface: workflows somebody can start from. Shown with the size
+   * of the envelope, because that is the one limit a template meets by growing.
+   */
+  if (inspected.templates.length > 0) {
+    process.stdout.write('\n  It brings these templates:\n');
+    for (const template of inspected.templates) {
+      process.stdout.write(`    ${template.name}  (${template.envelope.length} characters)\n`);
+      if (template.description !== null && template.description !== undefined) {
+        process.stdout.write(`        ${template.description}\n`);
+      }
+    }
+  }
+
   if (inspected.objects.length > 0) {
     process.stdout.write('\n  It exports these shapes:\n');
     for (const shape of inspected.objects) {

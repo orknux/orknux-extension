@@ -276,6 +276,8 @@ test('and a plugin that declares neither still answers with empty lists', () => 
   assert.deepEqual(made.skills(), []);
   assert.deepEqual(made.objects(), []);
   assert.deepEqual(made.actions(), []);
+  assert.deepEqual(made.decorators(), []);
+  assert.deepEqual(made.templates(), []);
 });
 
 test('definePlugin carries the kinds of host a plugin declares', () => {
@@ -306,5 +308,65 @@ test('definePlugin carries actions, and refuses one with nothing to run', () => 
   assert.throws(
     () => definePlugin({ id: 'slack', actions: [respond, respond] }),
     /declares the action respond more than once/,
+  );
+});
+
+/* The fifth surface: a plain object with a target and a run, refused where it is written when the run is missing. */
+test('definePlugin carries decorators, and refuses one with nothing to run', async () => {
+  const named = {
+    name: 'slackUserNames',
+    target: 'sessionEvent',
+    description: "Shows a Slack member's name beside their id.",
+    run: async (items, context) =>
+      items.map((one) =>
+        one.actor === 'U0123ABCD' ? { actor: `${context.settings.names[one.actor]} (${one.actor})` } : null,
+      ),
+  };
+  const made = new (definePlugin({ id: 'slack', decorators: [named] }))();
+  assert.deepEqual(made.decorators().map((one) => one.target), ['sessionEvent']);
+  /* What the server hands a run: a page of lines, and a context carrying settings. */
+  assert.deepEqual(
+    await made.decorators()[0].run(
+      [
+        { id: 1, kind: 'USER', actor: 'U0123ABCD', content: 'hello', result: null },
+        { id: 2, kind: 'AGENT', actor: 'helper', content: 'hi', result: null },
+      ],
+      { workspaceId: 7, target: 'sessionEvent', settings: { names: { U0123ABCD: 'Ada' } } },
+    ),
+    [{ actor: 'Ada (U0123ABCD)' }, null],
+  );
+
+  assert.throws(
+    () => definePlugin({ id: 'slack', decorators: [{ name: 'idle', target: 'sessionEvent' }] }),
+    /the decorator idle has no run function; it is what the decorator does/,
+  );
+  assert.throws(
+    () => definePlugin({ id: 'slack', decorators: [named, named] }),
+    /it declares the decorator slackUserNames more than once/,
+  );
+});
+
+/* The sixth surface: plain data, refused where it is written when it makes nothing or is named twice. */
+test('definePlugin carries templates, and refuses one with no envelope', () => {
+  const answering = {
+    name: 'Answer a mention',
+    description: 'A Slack mention, answered in the thread.',
+    envelope: { formatVersion: 1, roots: [], components: [] },
+  };
+  const asText = { name: 'As text', envelope: '{"formatVersion":1,"components":[]}' };
+  const made = new (definePlugin({ id: 'slack', templates: [answering, asText] }))();
+  assert.deepEqual(made.templates(), [answering, asText]);
+  /* A copy each time, so a caller cannot change what the plugin brings. */
+  made.templates().pop();
+  assert.equal(made.templates().length, 2);
+
+  assert.throws(
+    () => definePlugin({ id: 'slack', templates: [{ name: 'Empty' }] }),
+    /the template Empty has no envelope; it is the export the template makes/,
+  );
+  /* The server compares names ignoring case, and so does this. */
+  assert.throws(
+    () => definePlugin({ id: 'slack', templates: [answering, { ...asText, name: 'ANSWER A MENTION' }] }),
+    /it declares the template ANSWER A MENTION more than once/,
   );
 });

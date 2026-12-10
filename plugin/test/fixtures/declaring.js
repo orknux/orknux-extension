@@ -154,4 +154,27 @@ export default class Declaring extends OrknuxPlugin {
       },
     ];
   }
+
+  decorators() {
+    return [
+      {
+        name: 'described',
+        target: 'sessionEvent',
+        description: 'A decorator with its description filled in.',
+        run: (items) => items.map(() => null),
+      },
+      { name: 'plain', target: 'sessionEvent', run: (items) => items.map(() => null) },
+    ];
+  }
+
+  templates() {
+    return [
+      {
+        name: 'Described',
+        description: 'A template with its description filled in, its envelope an object.',
+        envelope: { formatVersion: 1, roots: [], components: [] },
+      },
+      { name: 'Plain', envelope: '{"formatVersion":1,"components":[]}' },
+    ];
+  }
 }

@@ -208,3 +208,53 @@ test('the report says which values a parameter takes, where it names them', () =
   /* A secret names no set, and is still marked as the secret it is. */
   assert.match(report, /apiKey: string — secret/);
 });
+
+test('the report names the decorators a plugin declares, with what each decorates', () => {
+  /* Written here rather than read off a shipped plugin, so the report is checked against a known declaration. */
+  const where = mkdtempSync(join(tmpdir(), 'decorators-'));
+  const file = join(where, 'decorating.js');
+  writeFileSync(
+    file,
+    `export default class Decorating extends OrknuxPlugin {
+       id() { return 'decorating'; }
+       apiVersion() { return 1; }
+       decorators() {
+         return [{
+           name: 'memberNames',
+           target: 'sessionEvent',
+           description: 'Names a member beside their id.',
+           run: (items) => items.map(() => null),
+         }];
+       }
+     }`,
+  );
+  const report = checked(file);
+
+  assert.match(report, /It decorates:/);
+  assert.match(report, /memberNames {2}\(sessionEvent\)/);
+  assert.match(report, /Names a member beside their id\./);
+});
+
+test('the report names the templates a plugin brings, with the size of each', () => {
+  const where = mkdtempSync(join(tmpdir(), 'templates-'));
+  const file = join(where, 'templating.js');
+  writeFileSync(
+    file,
+    `export default class Templating extends OrknuxPlugin {
+       id() { return 'templating'; }
+       apiVersion() { return 1; }
+       templates() {
+         return [{
+           name: 'Answer a mention',
+           description: 'A mention, answered in the thread.',
+           envelope: '{"formatVersion":1,"components":[]}',
+         }];
+       }
+     }`,
+  );
+  const report = checked(file);
+
+  assert.match(report, /It brings these templates:/);
+  assert.match(report, /Answer a mention {2}\(35 characters\)/);
+  assert.match(report, /A mention, answered in the thread\./);
+});
