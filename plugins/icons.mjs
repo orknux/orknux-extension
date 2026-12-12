@@ -94,6 +94,18 @@ const TITLES = { slack: 'Slack', microsoft: 'Microsoft' };
  */
 const DRAWN = [
   {
+    /*
+     * Neither collection carries an Azure mark - simple-icons dropped
+     * Microsoft's, and Font Awesome draws none for Azure - and the logo is not
+     * ours to copy by hand: a cloud, which says what the plugin manages.
+     */
+    plugin: 'azure',
+    title: 'Azure',
+    paths: [
+      'M7 18.5h10.5a4 4 0 0 0 .55-7.96A6 6 0 0 0 6.62 9.06A4.75 4.75 0 0 0 7 18.5z',
+    ],
+  },
+  {
     /* Neither collection has ActiveMQ either: a message going into a queue of two and out the far end. */
     plugin: 'activemq',
     title: 'ActiveMQ',
