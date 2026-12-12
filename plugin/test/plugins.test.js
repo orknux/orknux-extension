@@ -1381,7 +1381,7 @@ test('readAttachment answers a key beside what it read', async () => {
    */
   assert.deepEqual(
     shape.properties.map((property) => property.name),
-    ['name', 'mimetype', 'size', 'content', 'base64', 'key'],
+    ['name', 'mimetype', 'size', 'content', 'base64', 'truncated', 'characters', 'key'],
   );
 
   /*
@@ -1398,6 +1398,44 @@ test('readAttachment answers a key beside what it read', async () => {
   const { default: Slack } = await import(url.href);
   const read = new Slack().functions().find((one) => one.name === 'readAttachment').run;
   assert.throws(() => read('F1'), /no Slack to read through/);
+});
+
+test("slack's readAttachment tool hands a long text file over as its beginning and the key", async () => {
+  const url = new URL(`../../plugins/slack/slack.js`, import.meta.url);
+  const { default: Slack } = await import(url.href);
+  const plugin = Object.create(Slack.prototype);
+  Object.defineProperty(plugin, 'settings', { value: Object.freeze({ slack: { id: 7, type: 'SLACK' } }) });
+  const tool = plugin.tools().find((one) => one.name === 'readAttachment');
+
+  /* Session 386: a 176 MB CSV, kept whole and answered whole, past the answer's own cap. */
+  const row = 'a@example.com,Hello,2026-12-01\n';
+  const csv = 'to,subject,sent\n' + row.repeat(20000);
+  const short = 'to,subject\nx@y.z,hi\n';
+  const put = new Map();
+  const store = globalThis.orknux.session.store;
+  const download = globalThis.orknux.slack.download;
+  globalThis.orknux.session.store = { put: (key, value, kind) => { put.set(key, { value, kind }); return { ok: true }; }, get: () => null, kind: () => null };
+  globalThis.orknux.slack.download = (_, file) => {
+    const text = file === 'FBIG' ? csv : short;
+    return { file: { id: file, name: `${file}.csv`, mimetype: 'text/csv' }, contentType: 'text/csv', size: text.length, text };
+  };
+  try {
+    const big = tool.run('FBIG');
+    assert.equal(big.truncated, true);
+    assert.equal(big.characters, csv.length);
+    assert.ok(big.content.length <= 200000 && big.content.length > 100000, `a beginning, not the file: ${big.content.length}`);
+    assert.ok(big.content.startsWith('to,subject,sent\n') && big.content.endsWith('\n'), 'cut at a line');
+    assert.match(big.note, /orkbox_import/);
+    assert.ok(big.key.length > 0 && big.note.includes(big.key));
+    assert.equal(put.get(big.key).value, csv, 'the whole file is what is kept');
+
+    const small = tool.run('FSMALL');
+    assert.equal(small.content, short);
+    assert.equal(small.truncated, undefined);
+  } finally {
+    globalThis.orknux.session.store = store;
+    globalThis.orknux.slack.download = download;
+  }
 });
 
 test('the teams plugin declares what the server would accept', async () => {
@@ -6936,4 +6974,48 @@ test('jira assign gives an issue to whoever the token is, by the id each deploym
   } finally {
     globalThis.orknux.http.request = door;
   }
+});
+
+test("slack's transcript decorator draws members and channels by name beside their ids", async () => {
+  const url = new URL(`../../plugins/slack/slack.js`, import.meta.url);
+  const { default: Slack } = await import(url.href);
+  const plugin = Object.create(Slack.prototype);
+  Object.defineProperty(plugin, 'settings', { value: Object.freeze({ slack: { id: 7, type: 'SLACK' } }) });
+  const decorate = plugin.decorators().find((one) => one.name === 'slackUserNames').run;
+
+  const door = globalThis.orknux.slack.api;
+  const user_ = globalThis.orknux.slack.user;
+  const asked = [];
+  let drawn;
+  try {
+    globalThis.orknux.slack.user = (_connection, id) => ({ U0123ABCD: { displayName: 'Ada' } })[id] ?? { error: 'user_not_found' };
+    globalThis.orknux.slack.api = slackApiFrom(({ method, args }) => {
+      asked.push(`${method} ${args.channel}`);
+      if (method !== 'conversations.info') return { ok: false, error: 'unknown_method' };
+      return { C0AB12CD3: { ok: true, channel: { id: 'C0AB12CD3', name: 'releases' } } }[args.channel] ?? { ok: false, error: 'channel_not_found' };
+    });
+    drawn = await decorate(
+      [
+        { id: 1, kind: 'USER', actor: 'U0123ABCD', content: 'In <#C0AB12CD3> and again C0AB12CD3, see CHANGELOG', result: null },
+        { id: 2, kind: 'TOOL', actor: 'slack_post', content: '{"channel":"C0ZZ99ZZ9"}', result: 'posted to <#G0XY12AB3|ops>, https://acme.slack.com/archives/C0AB12CD3/p17 by https://acme.slack.com/team/U0123ABCD' },
+        { id: 3, kind: 'AGENT', actor: 'agent', content: 'nothing here', result: null },
+      ],
+      { settings: plugin.settings, workspaceId: 1, target: 'sessionEvent' },
+    );
+  } finally {
+    globalThis.orknux.slack.api = door;
+    globalThis.orknux.slack.user = user_;
+  }
+
+  assert.deepEqual(drawn[0], {
+    actor: 'Ada (U0123ABCD)',
+    content: 'In #releases (C0AB12CD3) and again #releases (C0AB12CD3), see CHANGELOG',
+    result: null,
+  });
+  // One Slack will not describe stays the id; one whose mention carries its name keeps that name.
+  assert.deepEqual(drawn[1], { actor: 'slack_post', content: '{"channel":"C0ZZ99ZZ9"}', result: 'posted to #ops (G0XY12AB3), https://acme.slack.com/archives/C0AB12CD3/p17 by https://acme.slack.com/team/U0123ABCD' });
+  // A link keeps the ids it goes to.
+  assert.equal(drawn[2], null);
+  // Each channel asked once, and a word in capitals never.
+  assert.deepEqual(asked.sort(), ['conversations.info C0AB12CD3', 'conversations.info C0ZZ99ZZ9', 'conversations.info G0XY12AB3']);
 });

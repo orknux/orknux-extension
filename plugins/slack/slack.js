@@ -304,11 +304,38 @@ function attachmentRead(described, mimetype, size, content, base64) {
  * all there is, so they stay.
  */
 function readAsKeyed(attachment) {
-  if (attachment.key.length === 0 || typeof attachment.base64 !== 'string') {
+  if (attachment.key.length === 0) {
     return attachment;
   }
-  return { ...attachment, base64: '' };
+  if (typeof attachment.base64 === 'string') {
+    return { ...attachment, base64: '' };
+  }
+  /*
+   * Text too long to read is its beginning and the key. A 176 MB CSV answered
+   * whole was 180 million characters, refused by the answer's own cap after
+   * every setting had been raised for it - and no model reads that much
+   * anyway. The beginning shows the columns; the key is the whole file.
+   */
+  const content = attachment.content;
+  if (typeof content === 'string' && content.length > TEXT_READ_MOST) {
+    const cut = content.lastIndexOf('\n', TEXT_READ_MOST);
+    return {
+      ...attachment,
+      content: content.slice(0, cut > 0 ? cut + 1 : TEXT_READ_MOST),
+      truncated: true,
+      characters: content.length,
+      note:
+        `This is only the beginning: the file is ${content.length} characters, too long to read ` +
+        `here. The whole of it is kept under the key ${attachment.key} - to work on all of it, ` +
+        'hand that key to a tool that takes a stored file, such as orkbox_import to put it into ' +
+        'a box and process it there. Do not try to read it whole.',
+    };
+  }
+  return attachment;
 }
+
+/** How many characters of a text attachment a model is handed before it is told to use the key. */
+const TEXT_READ_MOST = 200000;
 
 /**
  * A filename for a fetched url: its last path segment where that reads as a
@@ -912,6 +939,26 @@ function namesFor(connection, settings, ids, cap) {
         ? at(found, 'displayName') || at(found, 'realName') || at(found, 'name') || null
         : null,
     );
+  }
+  return names;
+}
+
+/**
+ * Names for a set of channels, each asked for once, the way `namesFor` does
+ * people: `conversations.info` through the configured Slack, under
+ * SLACK_WEB_API_READ. One Slack will not describe - not granted, private
+ * without the bot, gone - is null, and is drawn as the id it was.
+ */
+function channelNamesFor(settings, ids, cap) {
+  const names = new Map();
+  for (const id of ids) {
+    if (typeof id !== 'string' || id.length === 0 || names.has(id)) continue;
+    if (names.size >= cap) {
+      names.set(id, null);
+      continue;
+    }
+    const found = through((use) => orknux.slack.api(use, 'conversations.info', { channel: id }), null, settings.slack);
+    names.set(id, found.error === undefined ? at(at(found.json, 'channel') ?? {}, 'name') || null : null);
   }
   return names;
 }
@@ -2398,6 +2445,16 @@ export default class Slack extends OrknuxPlugin {
             description: 'The bytes, where it is binary. Null for a text file. Exactly one of these two is set.',
           },
           {
+            name: 'truncated',
+            kind: 'boolean',
+            description: 'True where the text was too long to hand over and content is only its beginning; the whole file is under key.',
+          },
+          {
+            name: 'characters',
+            kind: 'number',
+            description: 'How long the whole text is, where it was truncated.',
+          },
+          {
             name: 'key',
             kind: 'string',
             description:
@@ -2997,7 +3054,10 @@ it notifies nobody else.`,
    * way the usage report names the people it counts. Presentation only: the
    * server keeps the line as it was written. Asks through the plugin's
    * configured Slack, each person once a page and no more than NAMED of them;
-   * one Slack does not know is left as it was.
+   * one Slack does not know is left as it was. Channels the same way: an id -
+   * `C0123ABCD`, or Slack's `<#C0123ABCD|name>` - is drawn as
+   * "#name (C0123ABCD)", which is what a session started from a Slack thread
+   * says where it came from.
    */
   /*
    * The workflow templates this plugin brings, offered under Use template
@@ -3020,28 +3080,47 @@ it notifies nobody else.`,
       {
         name: 'slackUserNames',
         target: 'sessionEvent',
-        description: "Shows a Slack member's name beside their id in a session's transcript.",
+        description: "Shows a Slack member's name beside their id, and a channel's name beside its id, in a session's transcript.",
         run: (events, context) => {
           const settings = (context && context.settings) || this.settings || {};
           if (!settings.slack) return events.map(() => null);
-          const MEMBER = /<@([UW][A-Z0-9]{6,})(?:\|[^>]*)?>|\b([UW][A-Z0-9]{8,})\b/g;
+          const MEMBER = /<@([UW][A-Z0-9]{6,})(?:\|[^>]*)?>|(?<![\w/])([UW][A-Z0-9]{8,})(?![\w/])/g;
+          /*
+           * A bare channel id must carry a digit: CHANGELOG and CONTAINERS are
+           * words, and every one of them would be a lookup Slack answers no to.
+           * A direct message (D…) has no name to draw, so it is left alone.
+           */
+          /*
+           * Nor one inside a link: `.../archives/C0123ABCD/p17...` is an
+           * address, and drawn as "#name (C0123ABCD)" it no longer goes there.
+           */
+          const CHANNEL = /<#([CG][A-Z0-9]{6,})(?:\|([^>]*))?>|(?<![\w/])([CG](?=[A-Z0-9]*\d)[A-Z0-9]{8,})(?![\w/])/g;
           const ids = [];
+          const channels = [];
           for (const one of events) {
             for (const text of [one.actor, one.content, one.result]) {
               if (typeof text !== 'string') continue;
               for (const found of text.matchAll(MEMBER)) ids.push(found[1] || found[2]);
+              for (const found of text.matchAll(CHANNEL)) channels.push(found[1] || found[3]);
             }
           }
-          if (ids.length === 0) return events.map(() => null);
-          const names = namesFor(null, settings, ids, NAMED);
+          if (ids.length === 0 && channels.length === 0) return events.map(() => null);
+          const names = ids.length === 0 ? new Map() : namesFor(null, settings, ids, NAMED);
+          const rooms = channels.length === 0 ? new Map() : channelNamesFor(settings, channels, NAMED);
           const named = (text) =>
             typeof text !== 'string'
               ? text
-              : text.replace(MEMBER, (whole, mention, bare) => {
-                  const id = mention || bare;
-                  const name = names.get(id);
-                  return name ? `${name} (${id})` : whole;
-                });
+              : text
+                  .replace(MEMBER, (whole, mention, bare) => {
+                    const id = mention || bare;
+                    const name = names.get(id);
+                    return name ? `${name} (${id})` : whole;
+                  })
+                  .replace(CHANNEL, (whole, mention, written, bare) => {
+                    const id = mention || bare;
+                    const name = rooms.get(id) || written || null;
+                    return name ? `#${name} (${id})` : whole;
+                  });
           return events.map((one) => {
             const actor = named(one.actor);
             const content = named(one.content);
@@ -3288,7 +3367,8 @@ it notifies nobody else.`,
           ' A file that is not text answers the key and an empty base64: the bytes stay on the ' +
           'server, and that key is what upload takes. To look at a picture - a screenshot somebody ' +
           'attached - pass its key to picture_view. Text still answers its content, ' +
-          'because reading it is the point.',
+          'because reading it is the point - but a long one only its beginning, with truncated true: ' +
+          'the whole file is under the key, for a tool that takes a stored file such as orkbox_import.',
         params: read.params,
         returnType: read.returnType,
         run: (file) => readAsKeyed(read.run(file)),
