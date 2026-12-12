@@ -1,0 +1,15 @@
+{
+  "$schema": "https://orknux.ai/marketplace/plugin.schema.json",
+  "key": "wikipedia",
+  "name": "Wikipedia",
+  "author": "Orknux",
+  "tags": [
+    "knowledge",
+    "research",
+    "reference"
+  ],
+  "summary": "Search Wikipedia and read what an agent needs from it - a summary, one section, another language - without editing anything.",
+  "version": "0.1.0",
+  "icon": "icon.svg",
+  "descriptionPath": "README.md"
+}
