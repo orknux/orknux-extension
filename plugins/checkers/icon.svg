@@ -1,0 +1,13 @@
+<!--
+  Checkers, for a light listing. Drawn here, because neither collection publishes its mark.
+  Regenerate with plugins/icons.mjs; do not hand-edit.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" role="img">
+  <title>Checkers</title>
+  <g fill="none" stroke="#1E232B" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 8a8 3 0 1 0 16 0a8 3 0 1 0 -16 0"/>
+    <path d="M4 8v4a8 3 0 0 0 16 0v-4"/>
+    <path d="M4 12v4a8 3 0 0 0 16 0v-4"/>
+    <path d="M8.5 8.2l1.5 -1.4l2 1.2l2 -1.2l1.5 1.4"/>
+  </g>
+</svg>

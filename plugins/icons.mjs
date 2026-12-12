@@ -106,6 +106,17 @@ const DRAWN = [
     ],
   },
   {
+    /* A game, not a service, so nobody's mark: a king - two pieces stacked - seen from the side. */
+    plugin: 'checkers',
+    title: 'Checkers',
+    paths: [
+      'M4 8a8 3 0 1 0 16 0a8 3 0 1 0 -16 0',
+      'M4 8v4a8 3 0 0 0 16 0v-4',
+      'M4 12v4a8 3 0 0 0 16 0v-4',
+      'M8.5 8.2l1.5 -1.4l2 1.2l2 -1.2l1.5 1.4',
+    ],
+  },
+  {
     plugin: 'musescore',
     title: 'MuseScore',
     paths: [

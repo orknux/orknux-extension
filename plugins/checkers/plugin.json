@@ -1,0 +1,16 @@
+{
+  "$schema": "https://orknux.ai/marketplace/plugin.schema.json",
+  "key": "checkers",
+  "name": "Checkers",
+  "author": "Orknux",
+  "tags": [
+    "games",
+    "checkers",
+    "draughts",
+    "chat"
+  ],
+  "summary": "Play checkers or draughts in a chat: the board drawn after every move, every move checked against the rules, and an engine to play against at five strengths.",
+  "version": "0.1.0",
+  "icon": "icon.svg",
+  "descriptionPath": "README.md"
+}
