@@ -5825,6 +5825,7 @@ test('the sweeps below are sweeping something', () => {
     'activemq',
     'anki',
     'confluence',
+    'figma',
     'github',
     'gmail',
     'jenkins',
@@ -7018,4 +7019,436 @@ test("slack's transcript decorator draws members and channels by name beside the
   assert.equal(drawn[2], null);
   // Each channel asked once, and a word in capitals never.
   assert.deepEqual(asked.sort(), ['conversations.info C0AB12CD3', 'conversations.info C0ZZ99ZZ9', 'conversations.info G0XY12AB3']);
+});
+
+test('the figma plugin declares what the server would accept', async () => {
+  const inspected = await inspect(shipped('figma'));
+
+  assert.equal(inspected.id, 'figma');
+  assert.deepEqual(validate(inspected), []);
+
+  /* A connection kind of its own: Figma's API by default, a default team and the switch, and a check. */
+  assert.equal(inspected.connectionTypes.length, 1);
+  const [kind] = inspected.connectionTypes;
+  assert.deepEqual([kind.name, kind.label, kind.defaultUrl, kind.checks], ['figma', 'Figma', 'https://api.figma.com', true]);
+  assert.deepEqual(kind.fields.map((field) => field.name), ['teamId', 'allowChanges']);
+  assert.ok(kind.guide.length <= 4000, `the guide is ${kind.guide.length} characters`);
+  assert.match(kind.guide, /file_content:read/);
+  assert.match(kind.guide, /file_comments:write/);
+
+  assert.deepEqual(inspected.parameters, []);
+  assert.deepEqual(inspected.permissions, []);
+  assert.deepEqual(inspected.capabilities, ['NETWORK_REQUEST']);
+
+  const reads = [
+    'getFile', 'getNodes', 'findNodes', 'exportImages', 'listProjects', 'listProjectFiles', 'listVersions',
+    'listComments', 'listComponents', 'listStyles', 'getVariables',
+  ];
+  const changes = ['postComment', 'replyToComment', 'deleteComment'];
+  assert.deepEqual(inspected.functions.map((declared) => declared.name), [...reads, ...changes]);
+  /* Each a tool of its own, so each is granted to an agent on its own. */
+  assert.deepEqual(inspected.tools.map((declared) => declared.name), [...reads, ...changes]);
+  for (const declared of inspected.functions) {
+    assert.deepEqual([declared.params[0].name, declared.params[0].type], ['figma', 'connection'], `${declared.name} takes Figma first`);
+    if (changes.includes(declared.name)) {
+      assert.match(declared.description, /a change, which the connection must allow/, `${declared.name} says it changes`);
+    } else {
+      assert.match(declared.description, /Reads only\.$/, `${declared.name} says it only reads`);
+    }
+  }
+  assert.equal(inspected.skills.length, 1);
+  /* An example in a skill is written the way a model emits it: double-quoted JSON, never a signature. */
+  assert.doesNotMatch(inspected.skills[0].content, /figma_\w+\(/);
+  assert.match(inspected.skills[0].content, /cannot change a layer/);
+});
+
+const FIG_KEY = 'AbCdEf123456GhIjKl7890';
+
+/** A Figma connection as the server hands one over: its fields, and the token as stored. */
+function figmaConnection(fields = {}) {
+  return {
+    id: 3,
+    type: 'HTTP',
+    pluginType: 'figma/figma',
+    url: 'https://api.figma.com',
+    authType: 'API_KEY',
+    secret: 'figd_t0ken',
+    headers: { Authorization: 'figd_t0ken' },
+    fields: { teamId: '', ...fields },
+  };
+}
+
+/** A layer tree as Figma answers one. */
+const FIG_FRAME = {
+  id: '1:2',
+  name: 'Login',
+  type: 'FRAME',
+  absoluteBoundingBox: { x: 0, y: 0, width: 390, height: 844 },
+  fills: [{ type: 'SOLID', color: { r: 1, g: 1, b: 1, a: 1 } }],
+  layoutMode: 'VERTICAL',
+  itemSpacing: 16,
+  paddingTop: 24, paddingRight: 20, paddingBottom: 24, paddingLeft: 20,
+  primaryAxisAlignItems: 'CENTER',
+  counterAxisAlignItems: 'MIN',
+  cornerRadius: 12,
+  effects: [{ type: 'DROP_SHADOW', visible: true, offset: { x: 0, y: 4 }, radius: 8, color: { r: 0, g: 0, b: 0, a: 0.25 } }],
+  children: [
+    {
+      id: '1:3', name: 'Title', type: 'TEXT', characters: 'Welcome back',
+      absoluteBoundingBox: { x: 20, y: 24, width: 200, height: 32 },
+      fills: [{ type: 'SOLID', color: { r: 0.0667, g: 0.0667, b: 0.0667, a: 1 } }],
+      style: { fontFamily: 'Inter', fontSize: 24, fontWeight: 700, lineHeightPx: 32, textAlignHorizontal: 'LEFT' },
+      styles: { text: 'S:heading' },
+    },
+    {
+      id: '1:4', name: 'Button', type: 'INSTANCE', componentId: '9:1',
+      componentProperties: { 'Label#12:0': { type: 'TEXT', value: 'Sign in' } },
+      absoluteBoundingBox: { x: 20, y: 80, width: 350, height: 48 },
+      children: [{ id: 'I1:4;9:2', name: 'Label', type: 'TEXT', characters: 'Sign in' }],
+    },
+  ],
+};
+
+/**
+ * Figma answering as it does and remembering every request. Routed by method
+ * and path without the query; the query is the test's to read.
+ */
+function figmaAnswering(overrides = {}) {
+  const asked = [];
+  const reply = (status, json, headers = {}) => ({ status, headers, body: json === undefined ? '' : JSON.stringify(json), json });
+  const file = `/v1/files/${FIG_KEY}`;
+  const routes = {
+    'GET /v1/me': () => reply(200, { id: '42', handle: 'Ada', email: 'ada@example.com' }),
+    [`GET ${file}`]: () => reply(200, {
+      name: 'App', editorType: 'figma', lastModified: '2026-12-01T10:00:00Z', version: '777', role: 'editor',
+      components: { '9:1': { name: 'Button/Primary' } }, styles: { 'S:heading': { name: 'Heading/L' } },
+      document: { id: '0:0', type: 'DOCUMENT', children: [
+        { id: '0:1', name: 'Screens', type: 'CANVAS', children: [FIG_FRAME, { id: '1:9', name: 'Draft', type: 'FRAME', visible: false, absoluteBoundingBox: { x: 0, y: 0, width: 10, height: 10 } }] },
+        { id: '0:2', name: 'Components', type: 'CANVAS', children: [] },
+      ] },
+    }),
+    [`GET ${file}/nodes`]: (what) => reply(200, {
+      name: 'App',
+      nodes: what.url.includes('ids=1:2')
+        ? { '1:2': { document: FIG_FRAME, components: { '9:1': { name: 'Button/Primary' } }, styles: { 'S:heading': { name: 'Heading/L' } } } }
+        : { '5:5': null },
+    }),
+    [`GET /v1/images/${FIG_KEY}`]: () => reply(200, { err: null, images: { '1:2': 'https://figma-alpha-api.s3.us-west-2.amazonaws.com/images/abc', '1:9': null } }),
+    [`GET ${file}/comments`]: () => reply(200, { comments: [
+      { id: '100', parent_id: '', user: { id: '7', handle: 'Grace' }, created_at: '2026-12-02T09:00:00Z', resolved_at: null, message: 'Padding looks **off**', client_meta: { node_id: '1:2', node_offset: { x: 5, y: 5 } } },
+      { id: '101', parent_id: '100', user: { id: '42', handle: 'Ada' }, created_at: '2026-12-02T10:00:00Z', resolved_at: null, message: 'Fixed in v2' },
+      { id: '102', parent_id: '', user: { id: '42', handle: 'Ada' }, created_at: '2026-11-01T09:00:00Z', resolved_at: '2026-11-02T09:00:00Z', message: 'Old one' },
+    ] }),
+    [`POST ${file}/comments`]: (what) => reply(200, { id: '200', parent_id: what.body.comment_id ?? '', user: { id: '42', handle: 'Ada' }, created_at: '2026-12-12T10:00:00Z', message: what.body.message, client_meta: what.body.client_meta ?? null }),
+    [`DELETE ${file}/comments/102`]: () => reply(200, { status: 200, error: false }),
+    [`GET ${file}/versions`]: (what) => what.url.includes('before=5')
+      ? reply(200, { versions: [{ id: '5', created_at: '2026-10-01T00:00:00Z', label: '', description: '', user: { handle: 'Grace' } }], pagination: {} })
+      : reply(200, {
+        versions: [{ id: '9', created_at: '2026-12-01T00:00:00Z', label: 'Handoff', description: 'Ready for dev', user: { handle: 'Ada' } }],
+        pagination: { next_page: `https://api.figma.com${file}/versions?page_size=30&before=5` },
+      }),
+    'GET /v1/teams/555/projects': () => reply(200, { name: 'Design', projects: [{ id: 31, name: 'Mobile' }, { id: 32, name: 'Web' }] }),
+    'GET /v1/projects/31/files': () => reply(200, { name: 'Mobile', files: [
+      { key: 'Old111', name: 'Old', last_modified: '2026-01-01T00:00:00Z' },
+      { key: 'New222', name: 'New', last_modified: '2026-12-01T00:00:00Z' },
+    ] }),
+    [`GET ${file}/variables/local`]: () => reply(200, { status: 200, error: false, meta: {
+      variableCollections: { 'VC:1': { id: 'VC:1', name: 'Colors', modes: [{ modeId: 'm1', name: 'Light' }, { modeId: 'm2', name: 'Dark' }], defaultModeId: 'm1', variableIds: ['V:1', 'V:2'] } },
+      variables: {
+        'V:1': { id: 'V:1', name: 'gray/900', resolvedType: 'COLOR', valuesByMode: { m1: { r: 0.0667, g: 0.0667, b: 0.0667, a: 1 }, m2: { r: 1, g: 1, b: 1, a: 0.5 } } },
+        'V:2': { id: 'V:2', name: 'text/primary', resolvedType: 'COLOR', codeSyntax: { WEB: 'var(--text-primary)' }, valuesByMode: { m1: { type: 'VARIABLE_ALIAS', id: 'V:1' }, m2: { type: 'VARIABLE_ALIAS', id: 'V:1' } } },
+      },
+    } }),
+    'GET /v1/teams/555/components': (what) => what.url.includes('after=2')
+      ? reply(200, { meta: { components: [{ key: 'k3', name: 'Input', node_id: '3:3', file_key: 'Lib', containing_frame: { name: 'Forms', pageName: 'Library' } }], cursor: {} } })
+      : reply(200, { meta: { components: [
+        { key: 'k1', name: 'Button', description: 'Primary action', node_id: '3:1', file_key: 'Lib', containing_frame: { name: 'Buttons', pageName: 'Library' } },
+        { key: 'k2', name: 'Badge', node_id: '3:2', file_key: 'Lib', containing_frame: { name: 'Misc', pageName: 'Library' } },
+      ], cursor: { after: 2 } } }),
+    [`GET ${file}/styles`]: () => reply(200, { meta: { styles: [
+      { key: 's1', name: 'Heading/L', style_type: 'TEXT', node_id: '4:1', file_key: FIG_KEY },
+      { key: 's2', name: 'Brand/Blue', style_type: 'FILL', node_id: '4:2', file_key: FIG_KEY },
+    ] } }),
+    ...overrides,
+  };
+  return {
+    asked,
+    request: (what) => {
+      asked.push(what);
+      const bare = what.url.split('?')[0];
+      const path = bare.replace(/^https:\/\/api\.figma\.com/, '');
+      const route = routes[`${what.method} ${path}`];
+      if (route === undefined) return reply(404, { status: 404, err: 'Not found' });
+      return route(what);
+    },
+  };
+}
+
+async function figmaPlugin() {
+  const url = new URL('../../plugins/figma/figma.js', import.meta.url);
+  const { default: Figma } = await import(url.href);
+  const plugin = Object.create(Figma.prototype);
+  const functions = plugin.functions();
+  return { plugin, call: (name) => functions.find((one) => one.name === name) };
+}
+
+/** Runs `body` with Figma faked, and puts the real doors back whatever happens. */
+function withFigma(fake, body, more = {}) {
+  const front = globalThis.orknux.http.request;
+  const download = globalThis.orknux.http.download;
+  const store = globalThis.orknux.session.store;
+  try {
+    globalThis.orknux.http.request = fake.request;
+    if (more.download !== undefined) globalThis.orknux.http.download = more.download;
+    if (more.store !== undefined) globalThis.orknux.session.store = more.store;
+    return body();
+  } finally {
+    globalThis.orknux.http.request = front;
+    globalThis.orknux.http.download = download;
+    globalThis.orknux.session.store = store;
+  }
+}
+
+test('figma takes a link wherever a file or a layer is wanted, and sends the token only to its own host', async () => {
+  const { call } = await figmaPlugin();
+  const figma = figmaConnection();
+
+  assert.throws(() => call('getFile').run(null, FIG_KEY, 0, ''), /no Figma connection was given/);
+  assert.throws(() => call('getFile').run(7, FIG_KEY, 0, ''), /not a Figma connection of this plugin's kind/);
+  assert.throws(() => call('getFile').run({ ...figma, secret: '' }, FIG_KEY, 0, ''), /has no token/);
+  assert.throws(() => call('getFile').run(figma, 'not a key!', 0, ''), /is not a file key/);
+  assert.throws(() => call('getNodes').run(figma, 'https://www.figma.com/files/team/555/Design', '', 2, 'compact'), /not to a file/);
+  assert.throws(() => call('getNodes').run(figma, FIG_KEY, 'one-two', 2, 'compact'), /is not a node id/);
+  assert.throws(() => call('getNodes').run(figma, FIG_KEY, '', 2, 'compact'), /which layers\?/);
+
+  const fake = figmaAnswering();
+  const links = [
+    `https://www.figma.com/design/${FIG_KEY}/App?node-id=1-2&t=xyz-0`,
+    `https://figma.com/file/${FIG_KEY}/App?node-id=1%3A2`,
+    `www.figma.com/proto/${FIG_KEY}/App?node-id=1-2`,
+  ];
+  const read = withFigma(fake, () => links.map((link) => call('getNodes').run(figma, link, '', 2, 'compact')));
+  for (const ask of fake.asked) {
+    assert.equal(ask.url, `https://api.figma.com/v1/files/${FIG_KEY}/nodes?ids=1:2&depth=3`);
+    assert.equal(ask.headers['X-Figma-Token'], 'figd_t0ken');
+  }
+  /* A branch link names the branch's own file. */
+  const branch = figmaAnswering();
+  withFigma(branch, () => assert.throws(() => call('getNodes').run(figma, `https://www.figma.com/design/${FIG_KEY}/branch/Br4nchKey/App?node-id=1-2`, '', 1, 'compact'), /404/));
+  assert.equal(branch.asked[0].url, 'https://api.figma.com/v1/files/Br4nchKey/nodes?ids=1:2&depth=2');
+
+  /* Compact: what a person reading the design would note, and the names of the component and style used. */
+  const [frame] = read[0].nodes;
+  assert.deepEqual(read[0].nodes, read[1].nodes);
+  assert.equal(frame.link, `https://www.figma.com/design/${FIG_KEY}?node-id=1-2`);
+  assert.deepEqual(frame.box, { x: 0, y: 0, width: 390, height: 844 });
+  assert.deepEqual(frame.fills, ['#ffffff']);
+  assert.deepEqual(frame.layout, { direction: 'column', gap: 16, padding: [24, 20, 24, 20], justify: 'center', align: 'min' });
+  assert.equal(frame.cornerRadius, 12);
+  assert.deepEqual(frame.effects, ['drop_shadow 0 4 8 #00000040']);
+  const [title, button] = frame.children;
+  assert.deepEqual([title.text, title.font, title.fills, title.styles], ['Welcome back', { family: 'Inter', size: 24, weight: 700, lineHeight: 32 }, ['#111111'], { text: 'Heading/L' }]);
+  assert.deepEqual([button.component, button.properties], ['Button/Primary', { Label: 'Sign in' }]);
+  /* Depth 2 below the frame reaches the instance's label; nothing deeper is invented. */
+  assert.equal(button.children[0].text, 'Sign in');
+
+  /* Full is Figma's own JSON; a missing id is said, not thrown. */
+  const full = withFigma(figmaAnswering(), () => call('getNodes').run(figma, FIG_KEY, '1-2', 1, 'full'));
+  assert.equal(full.nodes['1:2'].layoutMode, 'VERTICAL');
+  const missing = withFigma(figmaAnswering(), () => call('getNodes').run(figma, FIG_KEY, '5:5', 1, 'compact'));
+  assert.deepEqual([missing.nodes, missing.missing], [[], ['5:5']]);
+
+  /* A pagination address on another host is refused rather than followed with the token. */
+  const astray = figmaAnswering({
+    [`GET /v1/files/${FIG_KEY}/versions`]: () => ({ status: 200, headers: {}, json: { versions: [{ id: '9' }], pagination: { next_page: 'https://evil.example/steal' } } }),
+  });
+  withFigma(astray, () => assert.throws(() => call('listVersions').run(figma, FIG_KEY, 30), /evil\.example is not this connection's Figma host/));
+  assert.ok(astray.asked.every((one) => one.url.startsWith('https://api.figma.com/')));
+});
+
+test('figma answers a file as its outline unless a depth is asked for', async () => {
+  const { call } = await figmaPlugin();
+  const figma = figmaConnection();
+  const fake = figmaAnswering();
+  const [outline, deep, versions] = withFigma(fake, () => [
+    call('getFile').run(figma, `https://www.figma.com/design/${FIG_KEY}/App`, 0, ''),
+    call('getFile').run(figma, FIG_KEY, 3, '777'),
+    call('listVersions').run(figma, FIG_KEY, 30),
+  ]);
+
+  assert.equal(fake.asked[0].url, `https://api.figma.com/v1/files/${FIG_KEY}?depth=2`);
+  assert.equal(fake.asked[1].url, `https://api.figma.com/v1/files/${FIG_KEY}?depth=3&version=777`);
+  assert.deepEqual([outline.name, outline.components, outline.styles], ['App', 1, 1]);
+  assert.deepEqual(outline.pages.map((page) => [page.name, page.frameCount]), [['Screens', 2], ['Components', 0]]);
+  assert.deepEqual(outline.pages[0].frames, [
+    { id: '1:2', name: 'Login', type: 'FRAME', width: 390, height: 844 },
+    { id: '1:9', name: 'Draft', type: 'FRAME', width: 10, height: 10, hidden: true },
+  ]);
+  assert.equal(JSON.stringify(outline).includes('Welcome back'), false, 'the outline does not descend into frames');
+  assert.equal(deep.pages[0].children[0].children[0].text, 'Welcome back');
+
+  /* Versions follow next_page on Figma's own host. */
+  assert.deepEqual(versions.versions.map((one) => [one.id, one.label, one.author]), [['9', 'Handoff', 'Ada'], ['5', null, 'Grace']]);
+  assert.equal(versions.cut, false);
+});
+
+test('figma finds layers by name, text and type, with the path down to each', async () => {
+  const { call } = await figmaPlugin();
+  const found = withFigma(figmaAnswering(), () => call('findNodes').run(figmaConnection(), FIG_KEY, 'sign in', '', '', 6, 50));
+  /* The label's text matches; the instance around it, named Button, does not. */
+  assert.deepEqual(found.matches.map((one) => [one.id, one.type, one.page, one.path, one.text]), [
+    ['I1:4;9:2', 'TEXT', 'Screens', 'Login / Button', 'Sign in'],
+  ]);
+  const byName = withFigma(figmaAnswering(), () => call('findNodes').run(figmaConnection(), FIG_KEY, 'butt', 'INSTANCE', '', 6, 50));
+  assert.deepEqual(byName.matches.map((one) => [one.id, one.path, one.link]), [['1:4', 'Login', `https://www.figma.com/design/${FIG_KEY}?node-id=1-4`]]);
+  const texts = withFigma(figmaAnswering(), () => call('findNodes').run(figmaConnection(), FIG_KEY, '', 'text', '', 6, 1));
+  assert.deepEqual([texts.matches.length, texts.cut], [1, true]);
+  assert.throws(() => call('findNodes').run(figmaConnection(), FIG_KEY, '', 'BLOB', '', 6, 50), /not a layer type/);
+});
+
+test('figma keeps an exported picture in the session, fetched without the token', async () => {
+  const { call } = await figmaPlugin();
+  const figma = figmaConnection();
+  const fake = figmaAnswering();
+  const fetched = [];
+  const put = new Map();
+  const download = (where, headers) => {
+    fetched.push({ where, headers });
+    return { status: 200, headers: {}, base64: 'iVBORw0KGgo=', size: 8, contentType: 'image/png' };
+  };
+  const store = { put: (key, value, kind) => { put.set(key, { value, kind }); return { ok: true }; }, get: () => null, kind: () => null };
+
+  const exported = withFigma(fake, () => call('exportImages').run(figma, FIG_KEY, '1:2, 1-9', 'png', 2, true), { download, store });
+  assert.equal(fake.asked[0].url, `https://api.figma.com/v1/images/${FIG_KEY}?ids=1:2,1:9&format=png&scale=2`);
+  assert.deepEqual(fetched, [{ where: 'https://figma-alpha-api.s3.us-west-2.amazonaws.com/images/abc', headers: undefined }]);
+  const [shown, hidden] = exported.images;
+  assert.match(shown.contentKey, /^picture\.figma\.[a-z0-9]+\.png$/);
+  assert.deepEqual(put.get(shown.contentKey), { value: 'iVBORw0KGgo=', kind: { contentType: 'image/png', binary: true } });
+  assert.match(exported.note, /picture_view shows it to you/);
+  assert.deepEqual([hidden.url, hidden.contentKey], [null, undefined]);
+  assert.match(hidden.reason, /rendered nothing/);
+
+  /* Where there is no session - a workflow step - the bytes come back instead. */
+  const storeless = withFigma(figmaAnswering(), () => call('exportImages').run(figma, FIG_KEY, '1:2', 'png', 1, true), { download });
+  assert.deepEqual([storeless.images[0].base64, storeless.images[0].contentType], ['iVBORw0KGgo=', 'image/png']);
+
+  /* keep false answers the addresses only. */
+  fetched.length = 0;
+  const addresses = withFigma(figmaAnswering(), () => call('exportImages').run(figma, FIG_KEY, '1:2', 'svg', 1, false), { download, store });
+  assert.equal(addresses.images[0].url, 'https://figma-alpha-api.s3.us-west-2.amazonaws.com/images/abc');
+  assert.equal(fetched.length, 0);
+  assert.throws(() => call('exportImages').run(figma, FIG_KEY, '1:2', 'gif', 1, true), /not a format Figma exports/);
+});
+
+test('figma reads comments as threads, and writes them only where the connection allows', async () => {
+  const { call } = await figmaPlugin();
+  const reading = figmaConnection();
+  const writing = figmaConnection({ allowChanges: 'yes' });
+
+  const listed = withFigma(figmaAnswering(), () => call('listComments').run(reading, FIG_KEY, false, 50));
+  assert.deepEqual([listed.open, listed.shown], [1, 1]);
+  assert.deepEqual(listed.threads[0], {
+    id: '100', author: 'Grace', created: '2026-12-02T09:00:00Z', message: 'Padding looks **off**', node: '1:2',
+    link: `https://www.figma.com/design/${FIG_KEY}?node-id=1-2`, resolved: null,
+    replies: [{ id: '101', author: 'Ada', created: '2026-12-02T10:00:00Z', message: 'Fixed in v2' }],
+  });
+  const everything = withFigma(figmaAnswering(), () => call('listComments').run(reading, FIG_KEY, true, 50));
+  assert.equal(everything.shown, 2);
+
+  /* Refused before anything is sent. */
+  for (const [name, args] of [['postComment', [FIG_KEY, 'hi', '', 0, 0]], ['replyToComment', [FIG_KEY, '100', 'hi']], ['deleteComment', [FIG_KEY, '102']]]) {
+    const fake = figmaAnswering();
+    withFigma(fake, () => assert.throws(() => call(name).run(reading, ...args), new RegExp(`${name} changes Figma, and this Figma connection does not allow changes - nothing was sent`)));
+    assert.equal(fake.asked.length, 0, `${name} sent nothing`);
+  }
+
+  /* Pinned to the layer a link names. */
+  const posting = figmaAnswering();
+  const posted = withFigma(posting, () => call('postComment').run(writing, `https://www.figma.com/design/${FIG_KEY}/App?node-id=1-3`, 'Use Heading/L here', '', 0, 0));
+  const sent = posting.asked.find((one) => one.method === 'POST');
+  assert.deepEqual(sent.body, { message: 'Use Heading/L here', client_meta: { node_id: '1:3', node_offset: { x: 0, y: 0 } } });
+  assert.deepEqual([posted.posted.id, posted.posted.node], ['200', '1:3']);
+
+  /* A reply to a reply goes to its thread, because Figma takes replies only on a thread's first comment. */
+  const replying = figmaAnswering();
+  withFigma(replying, () => call('replyToComment').run(writing, FIG_KEY, '101', 'Thanks'));
+  assert.deepEqual(replying.asked.find((one) => one.method === 'POST').body, { message: 'Thanks', comment_id: '100' });
+
+  /* Only the token owner's own comment is deleted; somebody else's is refused before Figma is asked. */
+  const deleting = figmaAnswering();
+  withFigma(deleting, () => assert.throws(() => call('deleteComment').run(writing, FIG_KEY, '100'), /comment 100 is Grace's.*nothing was deleted/));
+  assert.equal(deleting.asked.some((one) => one.method === 'DELETE'), false);
+  const own = withFigma(deleting, () => call('deleteComment').run(writing, FIG_KEY, '102'));
+  assert.deepEqual([own.deleted, deleting.asked.at(-1).method, deleting.asked.at(-1).url], ['102', 'DELETE', `https://api.figma.com/v1/files/${FIG_KEY}/comments/102`]);
+});
+
+test('figma reads projects, libraries and variables, and says why variables are refused', async () => {
+  const { call } = await figmaPlugin();
+  const figma = figmaConnection({ teamId: '555' });
+
+  assert.throws(() => call('listProjects').run(figmaConnection(), ''), /which team\?/);
+  const [projects, byLink, files, components, styles, variables] = withFigma(figmaAnswering(), () => [
+    call('listProjects').run(figma, ''),
+    call('listProjects').run(figmaConnection(), 'https://www.figma.com/files/team/555/Design'),
+    call('listProjectFiles').run(figma, 'https://www.figma.com/files/project/31/Mobile'),
+    call('listComponents').run(figma, '', '', '', false, 100),
+    call('listStyles').run(figma, FIG_KEY, '', 'text', 200),
+    call('getVariables').run(figma, FIG_KEY, '', 300),
+  ]);
+  assert.deepEqual(projects.projects, [{ id: '31', name: 'Mobile' }, { id: '32', name: 'Web' }]);
+  assert.deepEqual(byLink.projects, projects.projects);
+  assert.deepEqual(files.files.map((one) => one.key), ['New222', 'Old111']);
+  /* A team library pages by cursor. */
+  assert.deepEqual(components.components.map((one) => [one.name, one.frame]), [['Badge', 'Misc'], ['Button', 'Buttons'], ['Input', 'Forms']]);
+  assert.deepEqual(styles.styles.map((one) => one.name), ['Heading/L']);
+  assert.deepEqual(variables.collections, [{
+    id: 'VC:1', name: 'Colors', modes: ['Light', 'Dark'], defaultMode: 'Light', total: 2,
+    variables: [
+      { name: 'gray/900', type: 'COLOR', values: { Light: '#111111', Dark: '#ffffff80' } },
+      { name: 'text/primary', type: 'COLOR', values: { Light: '→ gray/900', Dark: '→ gray/900' }, css: 'var(--text-primary)' },
+    ],
+  }]);
+
+  const enterprise = figmaAnswering({
+    [`GET /v1/files/${FIG_KEY}/variables/local`]: () => ({ status: 403, headers: {}, json: { status: 403, error: true, message: 'Limited by Figma plan' } }),
+  });
+  withFigma(enterprise, () => assert.throws(() => call('getVariables').run(figma, FIG_KEY, '', 300), /only to full members of an Enterprise organization/));
+  const revoked = figmaAnswering({
+    [`GET /v1/files/${FIG_KEY}/variables/local`]: () => ({ status: 403, headers: {}, json: { status: 403, err: 'Invalid token' } }),
+  });
+  withFigma(revoked, () => assert.throws(() => call('getVariables').run(figma, FIG_KEY, '', 300), /token is wrong, expired or revoked/));
+});
+
+test('figma says a 429 with its wait, and a refusal in words', async () => {
+  const { plugin, call } = await figmaPlugin();
+  const figma = figmaConnection();
+  const busy = figmaAnswering({
+    [`GET /v1/files/${FIG_KEY}`]: () => ({ status: 429, headers: { 'Retry-After': '37', 'X-Figma-Rate-Limit-Type': 'low' }, body: '' }),
+  });
+  let thrown;
+  withFigma(busy, () => {
+    try {
+      call('getFile').run(figma, FIG_KEY, 0, '');
+    } catch (failed) {
+      thrown = failed;
+    }
+  });
+  assert.match(thrown.message, /throttling these requests \(429\) and asks to wait 37 seconds/);
+  assert.match(thrown.message, /View or Collab seat/);
+  assert.deepEqual([thrown.status, thrown.retryAfter], [429, 37]);
+
+  withFigma(figmaAnswering(), () => assert.throws(() => call('getFile').run(figma, 'Missing1234', 0, ''), /Figma answered 404 - Not found - there is no file Missing1234 the token's owner can open/));
+  const scoped = figmaAnswering({ [`GET /v1/files/${FIG_KEY}/comments`]: () => ({ status: 403, headers: {}, json: { status: 403, err: 'Forbidden' } }) });
+  withFigma(scoped, () => assert.throws(() => call('listComments').run(figma, FIG_KEY, false, 50), /may lack the file_comments:read scope/));
+
+  /* The connection test: whose token it is, the default team, and whether it may write. */
+  const check = plugin.connectionTypes()[0].check;
+  assert.deepEqual(withFigma(figmaAnswering(), () => check(figmaConnection())), { ok: true, message: "the token is Ada (ada@example.com)'s; read only" });
+  assert.deepEqual(
+    withFigma(figmaAnswering(), () => check(figmaConnection({ teamId: '555', allowChanges: 'yes' }))),
+    { ok: true, message: "the token is Ada (ada@example.com)'s, team Design with 2 projects; changes allowed" },
+  );
+  const bad = withFigma(figmaAnswering({ 'GET /v1/me': () => ({ status: 403, headers: {}, json: { status: 403, err: 'Invalid token' } }) }), () => check(figmaConnection()));
+  assert.equal(bad.ok, false);
+  assert.match(bad.message, /token is wrong, expired or revoked/);
 });

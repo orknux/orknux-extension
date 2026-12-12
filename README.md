@@ -110,6 +110,16 @@ restart` does, or deletes a pod. A Secret's values never come back.
 
     https://raw.githubusercontent.com/michjak-szymanski/orknux-extension/main/plugins/rancher/rancher.js
 
+**[figma](plugins/figma/figma.js)** reads Figma files for an agent working on
+a design - a file's pages and frames, a frame's layers with their colours,
+type and auto layout, frames exported as pictures it can look at, components,
+styles, variables, versions and comments - taking a pasted Figma link wherever
+a file or a layer is wanted. Where a connection allows it, it posts, replies
+to and deletes comments; Figma's REST API cannot edit a design, and nothing
+here pretends to.
+
+    https://raw.githubusercontent.com/michjak-szymanski/orknux-extension/main/plugins/figma/figma.js
+
 Each folder holds the plugin, its `plugin.json` marketplace manifest, the
 `README.md` that manifest names and the two icons — one file each, as the
 server loads them.
