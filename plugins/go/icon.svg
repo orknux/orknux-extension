@@ -1,0 +1,13 @@
+<!--
+  Go, for a light listing. Drawn here, because neither collection publishes its mark.
+  Regenerate with plugins/icons.mjs; do not hand-edit.
+-->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="24" height="24" role="img">
+  <title>Go</title>
+  <g fill="none" stroke="#1E232B" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M7 12v10M12 7h10M17 2v10M2 17h10"/>
+    <path d="M7 7m-2.65 0a2.65 2.65 0 1 0 5.3 0a2.65 2.65 0 1 0 -5.3 0"/>
+    <path d="M7 7m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0"/>
+    <path d="M17 17m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0"/>
+  </g>
+</svg>

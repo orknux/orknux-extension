@@ -1,0 +1,15 @@
+{
+  "$schema": "https://orknux.ai/marketplace/plugin.schema.json",
+  "key": "go",
+  "name": "Go",
+  "author": "Orknux",
+  "tags": [
+    "games",
+    "go",
+    "chat"
+  ],
+  "summary": "Play Go - weiqi, baduk - in a chat: the agent keeps the record, shows the board after every move and answers with an engine of its own.",
+  "version": "0.1.0",
+  "icon": "icon.svg",
+  "descriptionPath": "README.md"
+}

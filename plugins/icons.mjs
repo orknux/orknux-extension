@@ -106,6 +106,21 @@ const DRAWN = [
     ],
   },
   {
+    /*
+     * Go has no owner and so no mark: two lines each way of a board, a black
+     * stone on one crossing - two rings close enough to read as solid - and a
+     * white one on the opposite crossing, the lines stopping at their edges.
+     */
+    plugin: 'go',
+    title: 'Go',
+    paths: [
+      'M7 12v10M12 7h10M17 2v10M2 17h10',
+      'M7 7m-2.65 0a2.65 2.65 0 1 0 5.3 0a2.65 2.65 0 1 0 -5.3 0',
+      'M7 7m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0',
+      'M17 17m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0',
+    ],
+  },
+  {
     plugin: 'musescore',
     title: 'MuseScore',
     paths: [
