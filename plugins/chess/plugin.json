@@ -1,0 +1,14 @@
+{
+  "$schema": "https://orknux.ai/marketplace/plugin.schema.json",
+  "key": "chess",
+  "name": "Chess",
+  "author": "Orknux",
+  "tags": [
+    "games",
+    "fun"
+  ],
+  "summary": "Play chess with an agent in a chat: every move checked against the rules, a real engine replying, and the board drawn after each move.",
+  "version": "0.1.0",
+  "icon": "icon.svg",
+  "descriptionPath": "README.md"
+}

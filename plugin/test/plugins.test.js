@@ -5824,6 +5824,7 @@ test('the sweeps below are sweeping something', () => {
   assert.deepEqual(everyPlugin, [
     'activemq',
     'anki',
+    'chess',
     'confluence',
     'github',
     'gmail',
