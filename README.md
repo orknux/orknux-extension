@@ -56,6 +56,14 @@ a reply is sent with.
 
     https://raw.githubusercontent.com/michjak-szymanski/orknux-extension/main/plugins/teams/teams.js
 
+**[checkers](plugins/checkers/checkers.js)** plays checkers - English
+draughts, or international, Russian, Brazilian or Canadian - with somebody in a
+chat: every move checked against the rules, the board drawn into the
+conversation after each one, and an engine at five strengths to play against.
+Pure computation: no permission, no capability, nothing reached.
+
+    https://raw.githubusercontent.com/michjak-szymanski/orknux-extension/main/plugins/checkers/checkers.js
+
 **[confluence](plugins/confluence/confluence.js)** searches the wiki — plain
 words or CQL — and opens a page whole: title, space, version and body.
 

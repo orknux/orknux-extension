@@ -145,6 +145,15 @@ const DRAWN = [
       'M7 7m-2.65 0a2.65 2.65 0 1 0 5.3 0a2.65 2.65 0 1 0 -5.3 0',
       'M7 7m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0',
       'M17 17m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0',
+
+    /* A game, not a service, so nobody's mark: a king - two pieces stacked - seen from the side. */
+    plugin: 'checkers',
+    title: 'Checkers',
+    paths: [
+      'M4 8a8 3 0 1 0 16 0a8 3 0 1 0 -16 0',
+      'M4 8v4a8 3 0 0 0 16 0v-4',
+      'M4 12v4a8 3 0 0 0 16 0v-4',
+      'M8.5 8.2l1.5 -1.4l2 1.2l2 -1.2l1.5 1.4',
     ],
   },
   {
