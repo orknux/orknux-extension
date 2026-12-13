@@ -162,16 +162,50 @@ function azureOf(connection) {
   return connection;
 }
 
-/** ARM's root for this connection, without a trailing slash. */
+/**
+ * ARM's root for this connection, without a trailing slash - refused unless it
+ * is https to a plain host, because the bearer token goes wherever it points.
+ */
 function armRoot(connection) {
   const url = given(connection.url).replace(/\/+$/, '');
-  return url.length === 0 ? DEFAULT_ARM : url;
+  const root = url.length === 0 ? DEFAULT_ARM : url;
+  const origin = originOf(root);
+  if (origin === null || origin.scheme !== 'https') {
+    throw new Error(`the Azure connection's URL ${root} should be an https address with a plain host, as https://management.azure.com`);
+  }
+  return root;
 }
 
-/** The host part of an address, lowercased - there is no URL class in the sandbox. */
-function hostOf(address) {
-  const found = /^https?:\/\/([^/?#:]+)/i.exec(address);
-  return found === null ? '' : found[1].toLowerCase();
+/**
+ * An address's scheme, host and port, or null where its authority is anything
+ * but a plain host name and an optional port. There is no URL class in the
+ * sandbox, and reading less strictly than the server's HTTP client is how a
+ * token leaks: `https://management.azure.com:x@evil.example/` reads as the ARM
+ * host up to its first colon, while the client sends it to evil.example with
+ * `management.azure.com:x` as its user. So userinfo, IP literals, percent
+ * escapes and anything else unusual are refused rather than interpreted.
+ */
+function originOf(address) {
+  const found = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/?#]*)/.exec(String(address));
+  if (found === null) return null;
+  const parts = /^([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*)(?::(\d{1,5}))?$/.exec(found[2]);
+  if (parts === null) return null;
+  const scheme = found[1].toLowerCase();
+  const port = parts[2] !== undefined ? Number(parts[2]) : scheme === 'https' ? 443 : scheme === 'http' ? 80 : null;
+  return { scheme, host: parts[1].toLowerCase(), port };
+}
+
+/** The scheme and authority of an address as written, for saying where something would have gone. */
+function originText(address) {
+  const found = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/[^/?#]*/.exec(String(address));
+  return found === null ? String(address) : found[0];
+}
+
+/** Whether an address is https to exactly this connection's ARM host and port - the only place its token may go. */
+function onArm(connection, address) {
+  const root = originOf(armRoot(connection));
+  const there = originOf(address);
+  return there !== null && there.scheme === 'https' && there.host === root.host && there.port === root.port;
 }
 
 /** Where this connection signs in. */
@@ -181,7 +215,7 @@ function authorityOf(connection) {
     if (!/^https:\/\/[^\s/]+$/i.test(said)) throw new Error(`the Azure connection's authority host ${said} should be an https address with no path, as https://login.microsoftonline.com`);
     return said;
   }
-  const known = AUTHORITIES[hostOf(armRoot(connection))];
+  const known = AUTHORITIES[originOf(armRoot(connection)).host];
   if (known === undefined) {
     throw new Error(
       `${armRoot(connection)} is not an ARM address this plugin knows the sign-in for - set Authority host on the connection ` +
@@ -356,8 +390,8 @@ function armRefusal(answered, method, path) {
 function addressOf(connection, asked) {
   const root = armRoot(connection);
   if (/^https?:\/\//i.test(asked.path)) {
-    if (hostOf(asked.path) !== hostOf(root)) {
-      throw new Error(`${hostOf(asked.path)} is not this connection's ARM host (${hostOf(root)}), so the token is not sent there`);
+    if (!onArm(connection, asked.path)) {
+      throw new Error(`${originText(asked.path)} is not this connection's ARM host (${originText(root)}), so the token is not sent there`);
     }
     return asked.path;
   }
@@ -389,7 +423,7 @@ function arm(connection, asked) {
   });
   const path = where.replace(/^https?:\/\/[^/]+/i, '').split('?')[0];
   if (answered.error !== undefined) {
-    throw new Error(`could not reach Azure at ${hostOf(where)}: ${answered.error} - the installation's proxy rules have to allow it`);
+    throw new Error(`could not reach Azure at ${originText(where)}: ${answered.error} - the installation's proxy rules have to allow it`);
   }
   if (answered.status === 429) throw throttled(answered, 'Azure Resource Manager');
   if (answered.status >= 400 && !(asked.allow ?? []).includes(answered.status)) {
@@ -698,17 +732,22 @@ function vmsListed(azure, subscription, resourceGroup, limit) {
   const most = capped(limit, 200, MOST_ROWS);
   /*
    * Subscription-wide, statusOnly answers each VM's instance view statuses
-   * with it; for one group, $expand=instanceView does the same.
+   * with it. One group's List takes no such switch: its $expand=instanceView
+   * is allowed only beside a $filter, which names a scale set, so a group's
+   * VMs are listed bare and each one's instance view asked for after.
    */
   const listed = paged(
     connection,
     group.length > 0
-      ? { path: `/subscriptions/${id}/resourceGroups/${encodeURIComponent(group)}/providers/Microsoft.Compute/virtualMachines`, apiVersion: API_VERSIONS.compute, query: { $expand: 'instanceView' } }
+      ? { path: `/subscriptions/${id}/resourceGroups/${encodeURIComponent(group)}/providers/Microsoft.Compute/virtualMachines`, apiVersion: API_VERSIONS.compute }
       : { path: `/subscriptions/${id}/providers/Microsoft.Compute/virtualMachines`, apiVersion: API_VERSIONS.compute, query: { statusOnly: 'true' } },
     most,
   );
   const machines = listed.items.map((one) => {
-    const states = statesOf(dig(one, 'properties', 'instanceView', 'statuses'));
+    const statuses = group.length > 0
+      ? at(arm(connection, { path: `${at(one, 'id')}/instanceView`, apiVersion: API_VERSIONS.compute }).json, 'statuses')
+      : dig(one, 'properties', 'instanceView', 'statuses');
+    const states = statesOf(statuses);
     return {
       name: at(one, 'name'),
       resourceGroup: partsOf(String(at(one, 'id') ?? '')).resourceGroup,
@@ -753,7 +792,13 @@ function located(connection, value, resourceGroup, subscription, provider, what)
   if (group.length === 0) {
     const found = paged(
       connection,
-      { path: `/subscriptions/${sub}/resources`, apiVersion: API_VERSIONS.resources, query: { $filter: `resourceType eq ${literal(provider)}` } },
+      /*
+       * Narrowed by name on ARM's side, so a subscription holding more than a
+       * page cap of these still finds the one asked for. substringof with
+       * resourceType is a combination the Resources List documents; an exact
+       * name eq beside it is not, so the exact match is made here.
+       */
+      { path: `/subscriptions/${sub}/resources`, apiVersion: API_VERSIONS.resources, query: { $filter: `substringof(${literal(name)}, name) and resourceType eq ${literal(provider)}` } },
       MOST_ROWS,
     ).items.filter((one) => given(at(one, 'name')).toLowerCase() === name.toLowerCase());
     if (found.length === 0) throw new Error(`there is no ${what} named ${name} in subscription ${sub}`);
@@ -1296,7 +1341,7 @@ function armRequested(azure, method, path, apiVersion, body) {
     const [bare, query] = said.split('?');
     resourceIdOf(bare);
     if (/(^|&)api-version=/i.test(query ?? '')) {
-      where = said;
+      where = said.startsWith('/') ? said : `/${said}`;
       version = undefined;
     } else {
       version = given(apiVersion);

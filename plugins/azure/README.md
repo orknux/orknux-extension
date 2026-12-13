@@ -52,8 +52,9 @@ The CLI answers with `appId`, `password` and `tenant`. They go here:
 | **Authority host** | only for a cloud the URL does not imply. The public, US Government and China clouds' sign-in addresses are known |
 
 The secret is sent to Entra ID's token endpoint and nowhere else, and the
-token goes only to the connection's own ARM host - a `nextLink` or path
-naming another host is refused rather than followed with it.
+token goes only to the connection's own ARM host, over https - a `nextLink`
+or path naming another host or port, plain http, or an address with a user
+name in it is refused rather than followed with it.
 
 Testing the connection signs in and lists the subscriptions the principal can
 see, says which is the default, and whether changes are allowed.

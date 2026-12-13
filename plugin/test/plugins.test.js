@@ -4951,11 +4951,108 @@ test('azure says why Entra ID or ARM refused, and how long a 429 asks to wait', 
       'GET /subscriptions': () => ({ status: 200, headers: {}, body: '', json: { value: [], nextLink: 'https://evil.example.com/steal' } }),
     });
     globalThis.orknux.http.request = astray.request;
-    assert.throws(() => call('listSubscriptions').run(azure), /evil\.example\.com is not this connection's ARM host \(management\.azure\.com\), so the token is not sent there/);
+    assert.throws(() => call('listSubscriptions').run(azure), /https:\/\/evil\.example\.com is not this connection's ARM host \(https:\/\/management\.azure\.com\), so the token is not sent there/);
     assert.ok(!astray.asked.some((one) => one.url.includes('evil')), 'nothing went to the other host');
   } finally {
     globalThis.orknux.http.request = front;
   }
+});
+
+test('azure sends its token only over https to exactly the ARM host, however the address is dressed', async () => {
+  const { call } = await azurePlugin();
+  const azure = azureConnection();
+  const front = globalThis.orknux.http.request;
+  const web = `/subscriptions/${AZ_SUB}/resourceGroups/shop/providers/Microsoft.Compute/virtualMachines/web-1`;
+  try {
+    /* A nextLink whose host reads as ARM's up to its first colon, and is evil.example to an HTTP client. */
+    const astray = azureAnswering({
+      'GET /subscriptions': () => ({ status: 200, headers: {}, body: '', json: { value: [], nextLink: 'https://management.azure.com:x@evil.example/steal' } }),
+    });
+    globalThis.orknux.http.request = astray.request;
+    assert.throws(() => call('listSubscriptions').run(azure), /management\.azure\.com:x@evil\.example is not this connection's ARM host/);
+    assert.ok(!astray.asked.some((one) => one.url.includes('evil')), 'nothing went to the other host');
+
+    const fake = azureAnswering();
+    globalThis.orknux.http.request = fake.request;
+    for (const address of [
+      'https://management.azure.com:x@evil.example/steal',
+      'https://management.azure.com@evil.example/steal',
+      `http://management.azure.com${web}?api-version=2024-07-01`,
+      `https://management.azure.com:8443${web}?api-version=2024-07-01`,
+      `https://management.azure.com.evil.example${web}?api-version=2024-07-01`,
+    ]) {
+      assert.throws(() => call('armRequest').run(azure, 'GET', address, '', {}), /is not this connection's ARM host \(https:\/\/management\.azure\.com\), so the token is not sent there/, address);
+    }
+    assert.ok(!fake.asked.some((one) => !one.url.startsWith('https://management.azure.com/') && !one.url.startsWith('https://login.microsoftonline.com/')), 'nothing went anywhere else');
+
+    /* A connection pointed at cleartext is refused before anything is sent. */
+    assert.throws(() => call('listSubscriptions').run(azureConnection({}, 'http://management.azure.com')), /should be an https address/);
+  } finally {
+    globalThis.orknux.http.request = front;
+  }
+});
+
+test('azure puts the slash on a relative armRequest path that already carries its api-version', async () => {
+  const { call } = await azurePlugin();
+  const azure = azureConnection();
+  const front = globalThis.orknux.http.request;
+  const fake = azureAnswering();
+  let got;
+  try {
+    globalThis.orknux.http.request = fake.request;
+    got = call('armRequest').run(azure, 'GET', `subscriptions/${AZ_SUB}/resourceGroups/shop/providers/Microsoft.Compute/virtualMachines/web-1?api-version=2024-07-01`, '', {});
+  } finally {
+    globalThis.orknux.http.request = front;
+  }
+  assert.equal(fake.asked.at(-1).url, `https://management.azure.com/subscriptions/${AZ_SUB}/resourceGroups/shop/providers/Microsoft.Compute/virtualMachines/web-1?api-version=2024-07-01`);
+  assert.equal(got.body.name, 'web-1');
+});
+
+test("azure lists one group's VMs as the VM List allows, and finds a VM by name in a subscription of thousands", async () => {
+  const { call } = await azurePlugin();
+  const azure = azureConnection();
+  const front = globalThis.orknux.http.request;
+  const sub = `/subscriptions/${AZ_SUB}`;
+  const machine = (name, group) => ({
+    id: `${sub}/resourceGroups/${group}/providers/Microsoft.Compute/virtualMachines/${name}`,
+    name,
+    type: 'Microsoft.Compute/virtualMachines',
+    location: 'westeurope',
+    properties: { hardwareProfile: { vmSize: 'Standard_B2s' }, storageProfile: { osDisk: { osType: 'Linux' } }, provisioningState: 'Succeeded' },
+  });
+  const view = (power) => ({ status: 200, headers: {}, body: '', json: { statuses: [{ code: 'ProvisioningState/succeeded' }, { code: `PowerState/${power}` }] } });
+  /* 1500 VMs, the one asked for last; unfiltered, ARM pages them a thousand at a time. */
+  const everything = Array.from({ length: 1500 }, (_, i) => machine(i === 1499 ? 'needle' : `vm-${i}`, i === 1499 ? 'deep' : 'bulk'));
+  const fake = azureAnswering({
+    /* As the VM List documents: $expand=instanceView only beside a valid $filter. */
+    [`GET ${sub}/resourceGroups/shop/providers/Microsoft.Compute/virtualMachines`]: (what) => /[?&]\$expand=/.test(what.url) && !/[?&]\$filter=/.test(what.url)
+      ? { status: 400, headers: {}, body: '', json: { error: { code: 'InvalidParameter', message: "The value of parameter '$expand' is invalid: instanceView can only be specified with a valid $filter." } } }
+      : { status: 200, headers: {}, body: '', json: { value: [machine('web-1', 'shop'), machine('web-3', 'shop')] } },
+    [`GET ${sub}/resourceGroups/shop/providers/Microsoft.Compute/virtualMachines/web-1/instanceView`]: () => view('running'),
+    [`GET ${sub}/resourceGroups/shop/providers/Microsoft.Compute/virtualMachines/web-3/instanceView`]: () => view('deallocated'),
+    [`GET ${sub}/resourceGroups/deep/providers/Microsoft.Compute/virtualMachines/needle/instanceView`]: () => view('running'),
+    [`GET ${sub}/resources`]: (what) => {
+      const filter = decodeURIComponent((/[?&]\$filter=([^&]*)/.exec(what.url) ?? [])[1] ?? '');
+      const part = /substringof\('([^']*)', name\)/.exec(filter);
+      const kept = everything.filter((one) => part === null || one.name.toLowerCase().includes(part[1].toLowerCase()));
+      const from = Number((/[?&]skip=(\d+)/.exec(what.url) ?? [])[1] ?? 0);
+      const page = kept.slice(from, from + 1000);
+      const next = from + 1000 < kept.length ? { nextLink: `https://management.azure.com${sub}/resources?api-version=2021-04-01&skip=${from + 1000}` } : {};
+      return { status: 200, headers: {}, body: '', json: { value: page, ...next } };
+    },
+  });
+  let listed;
+  let found;
+  try {
+    globalThis.orknux.http.request = fake.request;
+    listed = call('listVirtualMachines').run(azure, '', 'shop', 200);
+    found = call('getVirtualMachineStatus').run(azure, 'needle', '', '');
+  } finally {
+    globalThis.orknux.http.request = front;
+  }
+  assert.deepEqual(listed.machines.map((one) => [one.name, one.powerState, one.size]), [['web-1', 'running', 'Standard_B2s'], ['web-3', 'deallocated', 'Standard_B2s']]);
+  assert.equal(listed.running, 1);
+  assert.deepEqual([found.name, found.resourceGroup, found.powerState], ['needle', 'deep', 'running']);
 });
 
 test('azure reads VMs, resources, metrics, Resource Graph and costs in the shapes ARM answers', async () => {
