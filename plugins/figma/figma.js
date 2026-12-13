@@ -98,10 +98,36 @@ function jsonOf(answered) {
   }
 }
 
-/** The host part of an address, lowercased - there is no URL class in the sandbox. */
+/**
+ * An address's scheme, host and port, or null where its authority is anything
+ * but a plain host name and an optional port. There is no URL class in the
+ * sandbox, and reading less strictly than the server's HTTP client is how a
+ * token leaks: `https://api.figma.com:x@evil.example/` reads as Figma's host
+ * up to its first colon, while the client sends it to evil.example with
+ * `api.figma.com:x` as its user. So userinfo, IP literals, percent escapes and
+ * anything else unusual are refused rather than interpreted.
+ */
+function originOf(address) {
+  const found = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/?#]*)/.exec(String(address));
+  if (found === null) return null;
+  const parts = /^([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*)(?::(\d{1,5}))?$/.exec(found[2]);
+  if (parts === null) return null;
+  const scheme = found[1].toLowerCase();
+  const port = parts[2] !== undefined ? Number(parts[2]) : scheme === 'https' ? 443 : scheme === 'http' ? 80 : null;
+  return { scheme, host: parts[1].toLowerCase(), port };
+}
+
+/** The host part of an address as written, lowercased, for saying where something would have gone. */
 function hostOf(address) {
-  const found = /^https?:\/\/([^/?#:]+)/i.exec(address);
+  const found = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^/?#]*)/.exec(String(address));
   return found === null ? '' : found[1].toLowerCase();
+}
+
+/** Whether an address is https to exactly the host and port of `root` - the only place a token may go. */
+function sameOrigin(address, root) {
+  const there = originOf(address);
+  const home = originOf(root);
+  return there !== null && home !== null && there.scheme === 'https' && there.host === home.host && there.port === home.port;
 }
 
 /** A number rounded to two places, or null where it is not one. */
@@ -152,7 +178,12 @@ function figmaOf(connection) {
 /** Figma's API root for this connection, without a trailing slash. */
 function apiRoot(connection) {
   const url = given(connection.url).replace(/\/+$/, '').replace(/\/v1$/i, '');
-  return url.length === 0 ? DEFAULT_API : url;
+  const root = url.length === 0 ? DEFAULT_API : url;
+  const origin = originOf(root);
+  if (origin === null || origin.scheme !== 'https') {
+    throw new Error(`the Figma connection's URL ${root} should be an https address with a plain host, as https://api.figma.com`);
+  }
+  return root;
 }
 
 /** Whether changes may be made through this connection. */
@@ -238,8 +269,8 @@ function fig(connection, asked, about = { scope: 'file_content:read' }) {
   const root = apiRoot(connection);
   let where;
   if (/^https?:\/\//i.test(asked.path)) {
-    if (hostOf(asked.path) !== hostOf(root)) {
-      throw new Error(`${hostOf(asked.path)} is not this connection's Figma host (${hostOf(root)}), so the token is not sent there`);
+    if (!sameOrigin(asked.path, root)) {
+      throw new Error(`${hostOf(asked.path)} is not this connection's Figma host (${hostOf(root)}) over https, so the token is not sent there`);
     }
     where = asked.path;
   } else {

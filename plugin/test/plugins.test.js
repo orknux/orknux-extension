@@ -7266,6 +7266,28 @@ test('figma takes a link wherever a file or a layer is wanted, and sends the tok
   assert.ok(astray.asked.every((one) => one.url.startsWith('https://api.figma.com/')));
 });
 
+test('figma sends its token only over https to exactly its own host, however the address is dressed', async () => {
+  const { call } = await figmaPlugin();
+  const figma = figmaConnection();
+  for (const next of [
+    'https://api.figma.com:x@evil.example/steal',
+    'https://api.figma.com@evil.example/steal',
+    `http://api.figma.com/v1/files/${FIG_KEY}/versions?before=9`,
+    `https://api.figma.com:8443/v1/files/${FIG_KEY}/versions?before=9`,
+    `https://api.figma.com.evil.example/v1/files/${FIG_KEY}/versions?before=9`,
+  ]) {
+    const astray = figmaAnswering({
+      [`GET /v1/files/${FIG_KEY}/versions`]: () => ({ status: 200, headers: {}, json: { versions: [{ id: '9' }], pagination: { next_page: next } } }),
+    });
+    withFigma(astray, () => assert.throws(() => call('listVersions').run(figma, FIG_KEY, 30), /is not this connection's Figma host \(api\.figma\.com\) over https, so the token is not sent there/, next));
+    assert.equal(astray.asked.length, 1, `${next} was not followed`);
+  }
+  /* A connection pointed at cleartext is refused before anything is sent. */
+  const fake = figmaAnswering();
+  withFigma(fake, () => assert.throws(() => call('listVersions').run({ ...figma, url: 'http://api.figma.com' }, FIG_KEY, 30), /should be an https address/));
+  assert.equal(fake.asked.length, 0);
+});
+
 test('figma answers a file as its outline unless a depth is asked for', async () => {
   const { call } = await figmaPlugin();
   const figma = figmaConnection();
