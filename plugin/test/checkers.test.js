@@ -621,3 +621,129 @@ test('resigning and agreed draws are recorded, and a finished game takes no more
   const reopened = play.undo(1, play.move('14x23', from('B:W18:B14').pdn, false).pdn);
   assert.equal(reopened.status, 'playing');
 });
+
+test('a FEN handed back as the game is a position of the kept game: its variant, its players, its engine', () => {
+  for (const [variant, person, move] of [
+    ['russian', 'white', 'c3-d4'],
+    ['brazilian', 'white', 'c3-d4'],
+    ['international', 'white', '32-28'],
+  ]) {
+    const store = sessionStore();
+    const kept = plugin(store);
+    const started = kept.new_game(variant, person, 2);
+    const moved = kept.move(move, started.fen, false);
+    assert.equal(moved.accepted, true, variant);
+    assert.equal(moved.variant, variant);
+    assert.equal(moved.engine, 'black', variant);
+    assert.equal(moved.level, 2, variant);
+    assert.equal(moved.variantGuessed, undefined, variant);
+    assert.match(store.get('checkers.game').pdn, /\[Engine "black"\]/, variant);
+  }
+  /* An international ending whose squares are all 32 or under is still international. */
+  const store = sessionStore();
+  const kept = plugin(store);
+  kept.load_pdn('W:WK5:B28,32', 'international', 'white', 2);
+  assert.equal(kept.board('W:WK5:B28,31', '').variant, 'international');
+  /* With no game kept, the variant read off the squares is said to be a guess. */
+  const guessed = play.legal_moves('W:W28:B19,23', '');
+  assert.equal(guessed.fen, 'W:W28:B19,23');
+  assert.match(play.board('W:W28:B19,23', '').variantGuessed, /read as English draughts .* checkers_load_pdn and the variant/);
+  assert.equal(play.load_pdn('W:W28:B19,23', 'english', 'both', 0).variantGuessed, undefined);
+});
+
+test('a FEN read with no variant takes K46 as a king and B45 as a list, not as algebraic squares', () => {
+  assert.equal(from('W:WK46:B32,18').variant, 'international');
+  assert.equal(from('B:W18,24:B45,3').variant, 'international');
+  assert.equal(from('W:WK5:B24,28').variant, 'english');
+});
+
+test('a FEN with two pieces on a square, or a man on the row it is crowned on, is refused', () => {
+  assert.throws(() => from('W:W5:B5'), /second piece on 5/);
+  assert.throws(() => from('W:W5,5:B12'), /second piece on 5/);
+  assert.throws(() => from('W:W1,30:B12'), /white man on 1, the row it is crowned on/);
+  assert.throws(() => from('W:W22:B12,30'), /black man on 30, the row it is crowned on/);
+  assert.equal(from('W:WK1,30:BK29,12').fen, 'W:WK1,30:B12,K29');
+});
+
+test('the engine plays only its own side, and the person only theirs, where there is an engine', () => {
+  const store = sessionStore();
+  const kept = plugin(store);
+  kept.new_game('english', 'black', 1);
+  const early = kept.engine_move(0, '');
+  assert.equal(early.accepted, false);
+  assert.match(early.reason, /it is Black's turn, and the person plays Black - play their move with checkers_move first/);
+  assert.equal(kept.board('', '').moveCount, 0);
+  assert.equal(kept.move('11-15', '', false).accepted, true);
+  const forEngine = kept.move('22-18', '', false);
+  assert.equal(forEngine.accepted, false);
+  assert.match(forEngine.reason, /it is White's turn, and the engine plays White - call checkers_engine_move/);
+  assert.equal(kept.board('', '').moveCount, 1);
+  assert.equal(kept.engine_move(0, '').engineSide, 'white');
+  /* Two people and no engine: either side, either call. */
+  const both = play.new_game('english', 'both', 2);
+  const engineFirst = play.engine_move(1, both.pdn);
+  assert.equal(engineFirst.engineSide, 'black');
+  assert.equal(play.move('22-18', engineFirst.pdn, false).accepted, true);
+});
+
+test('a capture written whole is that capture, even where it is part of a longer one, and every move notated reads back', () => {
+  const fen = 'B:Wg5,b4,a3,g3,b2,d2,h2:Bd8,f8,g7,a5';
+  const game = from(fen, 'russian');
+  assert.ok(game.legalMoves.includes('a5:c3:a1'), game.legalMoves.join(' '));
+  assert.ok(game.legalMoves.includes('a5:c3:e1:h4:f6:a1'), game.legalMoves.join(' '));
+  for (const written of game.legalMoves) {
+    const played = play.move(written, game.pdn, false);
+    assert.equal(played.accepted, true, `${written}: ${played.reason}`);
+    assert.equal(played.played, written);
+    /* And the record it writes is read back. */
+    assert.equal(play.load_pdn(played.pdn, '', 'both', 0).fen, played.fen, written);
+  }
+  /* Every notated move of random games, on every board, is the one move it was written for. */
+  let seed = 777;
+  const random = () => ((seed = (seed * 1103515245 + 12345) & 0x7fffffff), seed / 0x7fffffff);
+  for (const key of Object.keys(R.VARIANTS)) {
+    const v = R.VARIANTS[key];
+    const g = R.geometry(v.size);
+    for (let n = 0; n < (key === 'canadian' ? 10 : 60); n++) {
+      const board = R.startBoard(v);
+      if (n % 2) {
+        for (let s = 0; s < g.count; s++) if (board[s] && random() < 0.6) board[s] = 0;
+        for (let s = 0; s < g.count; s++) if (board[s] && random() < 0.3 && !(g.row[s] === 0 || g.row[s] === g.size - 1)) board[s] *= 2;
+      }
+      const start = { board: Int8Array.from(board), side: v.first };
+      const tokens = [];
+      let side = v.first;
+      for (let ply = 0; ply < 80; ply++) {
+        const legal = R.generate(v, g, board, side);
+        if (legal.length === 0) break;
+        const move = legal[Math.floor(random() * legal.length)];
+        tokens.push(R.notate(v, g, move, legal));
+        R.play(board, move);
+        side = -side;
+      }
+      const replayed = R.replay({ v, tags: {}, start, tokens, result: '*' });
+      assert.equal(R.fenOf(v, g, replayed.board, replayed.side), R.fenOf(v, g, board, side), key);
+    }
+  }
+});
+
+test('a move is read with a space between its squares, or none, in either case', () => {
+  const russian = play.new_game('russian', 'both', 2);
+  for (const written of ['c3-d4', 'C3-D4', 'c3 d4', 'C3D4', 'c3d4', 'c3:d4', '22-18', '22 18']) {
+    const played = play.move(written, russian.pdn, false);
+    assert.equal(played.accepted, true, `${written}: ${played.reason}`);
+    assert.equal(played.played, 'c3-d4', written);
+  }
+  assert.equal(play.move('11 15', play.new_game('english', 'both', 2).pdn, false).played, '11-15');
+});
+
+test('red is the dark side, and a position loaded with nobody named leaves the move with the person', () => {
+  const red = play.new_game('english', 'red', 2);
+  assert.equal(red.person, 'black');
+  assert.equal(red.turn, 'black');
+  const loaded = play.load_pdn('B:W18,30:B14,1', '', '', 0);
+  assert.equal(loaded.turn, 'black');
+  assert.equal(loaded.person, 'black');
+  assert.equal(loaded.engine, 'white');
+  assert.match(loaded.next, /person's turn/);
+});

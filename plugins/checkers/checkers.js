@@ -555,13 +555,33 @@ function fenOf(v, g, board, side) {
   return `${side === WHITE ? 'W' : 'B'}:W${list(WHITE)}:B${list(BLACK)}`;
 }
 
-/** How many squares the largest square number in a FEN says the board has. */
-function largestSquare(fen) {
+/**
+ * The largest square number a FEN names, and whether it names any square in
+ * algebraic. Read item by item, after the side to move and each list's colour
+ * letter and the K of a king are off: `WK46` is a king on 46, not the square
+ * k46, and `B45` is Black's list starting at 45, not the square b45.
+ */
+function fenSquares(fen) {
   let most = 0;
-  for (const found of fen.matchAll(/\d+/g)) {
-    most = Math.max(most, Number(found[0]));
+  let algebraic = false;
+  const parts = String(fen).trim().replace(/^"|"$/g, '').replace(/\.$/, '').split(':');
+  for (const part of parts.slice(1)) {
+    const colour = part.trim().charAt(0).toUpperCase();
+    if (colour !== 'W' && colour !== 'B') {
+      continue;
+    }
+    for (const raw of part.trim().slice(1).split(',')) {
+      const item = raw.trim().toLowerCase().replace(/^k/, '');
+      if (/^[a-l]\d{1,2}$/.test(item)) {
+        algebraic = true;
+        continue;
+      }
+      for (const found of item.matchAll(/\d+/g)) {
+        most = Math.max(most, Number(found[0]));
+      }
+    }
   }
-  return most;
+  return { most, algebraic };
 }
 
 /**
@@ -578,6 +598,7 @@ function readFen(v, text) {
     throw new Error(`"${text}" is not a FEN: it should start with W or B, the side to move, as in W:W21-32:B1-12`);
   }
   const board = new Int8Array(g.count);
+  const placed = new Uint8Array(g.count);
   for (const part of parts.slice(1)) {
     const colour = part.charAt(0).toUpperCase();
     if (colour !== 'W' && colour !== 'B') {
@@ -606,6 +627,13 @@ function readFen(v, text) {
         if (s < 0) {
           throw new Error(`"${raw.trim()}" in the FEN is not a square of the ${v.size}x${v.size} board`);
         }
+        if (placed[s] !== 0) {
+          throw new Error(`"${raw.trim()}" in the FEN puts a second piece on ${label(v, g, s)}, which already has one`);
+        }
+        if (!king && farRow(g, who, s)) {
+          throw new Error(`"${raw.trim()}" in the FEN puts a ${sideName(who)} man on ${label(v, g, s)}, the row it is crowned on - a man there is a king, written K${label(v, g, s)}`);
+        }
+        placed[s] = 1;
         board[s] = king ? who * 2 : who;
       }
     }
@@ -658,13 +686,20 @@ function readGame(text, variantAsked) {
     body = '';
   }
   let v;
+  let guessed = false;
   if (String(variantAsked ?? '').trim().length > 0) {
     v = variantOf(variantAsked);
   } else if (tags.GameType !== undefined) {
     v = variantOfGameType(tags.GameType);
   } else if (tags.FEN !== undefined) {
-    const most = largestSquare(tags.FEN.replace(/[a-l]\d+/gi, ''));
+    /*
+     * A guess, and said to be one: squares up to 32 fit English, Russian,
+     * Brazilian and an international ending alike, so the answer names the
+     * variant it read and how to say another.
+     */
+    const { most } = fenSquares(tags.FEN);
     v = most > 50 ? VARIANTS.canadian : most > 32 ? VARIANTS.international : VARIANTS.english;
+    guessed = true;
   } else {
     v = VARIANTS.english;
   }
@@ -690,7 +725,7 @@ function readGame(text, variantAsked) {
     }
     tokens.push(word);
   }
-  return { v, tags, start, tokens, result };
+  return { v, tags, start, tokens, result, guessed };
 }
 
 /**
@@ -704,9 +739,19 @@ function readGame(text, variantAsked) {
  * piece there is not theirs.
  */
 function matchMove(v, g, board, side, text, legal) {
-  const written = String(text ?? '').trim().toLowerCase().replace(/\s+/g, '').replace(/[×:*]/g, 'x').replace(/–|—/g, '-');
+  let written = String(text ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/[×:*]/g, 'x')
+    .replace(/–|—/g, '-')
+    .replace(/\s*([-x])\s*/g, '$1')
+    .replace(/\s+/g, '-');
   if (written.length === 0) {
     return { error: 'no move was given' };
+  }
+  /* `c3d4`, algebraic squares written with nothing between them, can only be read one way. */
+  if (/^([a-l]\d{1,2}){2,}$/.test(written)) {
+    written = written.match(/[a-l]\d{1,2}/g).join('-');
   }
   const pieces = written.split(/[-x]/);
   const squares = pieces.map((piece) => squareOf(g, piece));
@@ -717,6 +762,18 @@ function matchMove(v, g, board, side, text, legal) {
   const from = squares[0];
   const to = squares[squares.length - 1];
   const between = squares.slice(1, -1);
+  /*
+   * Every landing written out is that capture and no other, even where its
+   * squares are also a subsequence of a longer one's: a5:c3:a1 is the short
+   * capture, not one of two. This is what notate() writes when the ends are
+   * shared, so it is what lets a game's own record be read back.
+   */
+  if (between.length > 0) {
+    const whole = legal.filter((move) => move.path.length === squares.length && move.path.every((s, i) => s === squares[i]));
+    if (whole.length === 1) {
+      return { move: whole[0] };
+    }
+  }
   const found = legal.filter((move) => {
     if (move.from !== from || move.to !== to) {
       return false;
@@ -801,7 +858,7 @@ function replay(read) {
     }
     seen.push(fenOf(v, g, board, side));
   }
-  const game = { v, g, tags: read.tags, start: read.start, played, board, side, quiet, seen, result: read.result };
+  const game = { v, g, tags: read.tags, start: read.start, played, board, side, quiet, seen, result: read.result, guessed: read.guessed === true };
   game.legal = generate(v, g, board, side);
   settle(game);
   return game;
@@ -2409,10 +2466,36 @@ function levelOf(game, asked) {
   return Number.isFinite(kept) && kept >= 1 && kept <= 5 ? kept : DEFAULT_LEVEL;
 }
 
+/** What a FEN handed back as the game takes from the kept game: who plays, and the engine's level. */
+const INHERITED_TAGS = ['Event', 'Site', 'Date', 'Round', 'White', 'Black', 'Engine', 'Level'];
+
+/** Whether the text is a FEN alone, with no tags and no moves. */
+function isBareFen(text) {
+  return !/\[\s*\w+\s+"/.test(text) && /^"?[WB]\s*:/i.test(text.trim());
+}
+
 /** The game this call is about: the one given, or the one this conversation keeps. */
 function gameFrom(given) {
   const text = String(given ?? '').trim();
   if (text.length > 0) {
+    /*
+     * A FEN says where the pieces stand and nothing else - not the variant,
+     * not who the engine is. Handed back as the game of a conversation that
+     * keeps one, it is a position of that game: the kept game's variant and
+     * players, never a variant guessed from the square numbers, which read a
+     * Russian position as an English one and handed the engine's side over.
+     */
+    const kept = isBareFen(text) ? keptGame() : null;
+    if (kept !== null) {
+      const before = readGame(kept);
+      const read = readGame(text, before.v.key);
+      for (const name of INHERITED_TAGS) {
+        if (before.tags[name] !== undefined) {
+          read.tags[name] = before.tags[name];
+        }
+      }
+      return replay(read);
+    }
     return replay(readGame(text));
   }
   const kept = keptGame();
@@ -2474,6 +2557,11 @@ function describe(game, options) {
   const answer = {};
   if (options.lead !== undefined) Object.assign(answer, options.lead);
   answer.variant = v.key;
+  if (game.guessed) {
+    answer.variantGuessed =
+      `The FEN did not say which variant it is, so it was read as ${v.name} from its square numbers. ` +
+      'If that is wrong, load it again with checkers_load_pdn and the variant.';
+  }
   answer.status = game.over === null ? 'playing' : 'over';
   if (game.over !== null) {
     answer.result = game.over.result;
@@ -2586,8 +2674,9 @@ function personSide(v, asked) {
   const said = String(asked ?? '').trim().toLowerCase();
   if (said === '' || said === 'first') return v.first;
   if (said === 'second') return -v.first;
-  if (said === 'white' || said === 'red') return WHITE;
-  if (said === 'black' || said === 'dark') return BLACK;
+  /* Red is the dark side of an American set, the one that moves first in English checkers. */
+  if (said === 'white') return WHITE;
+  if (said === 'black' || said === 'dark' || said === 'red') return BLACK;
   if (said === 'both' || said === 'none') return 0;
   throw new Error(`"${asked}" is not a side - say white, black, first, second, or both for a game with no engine`);
 }
@@ -2708,8 +2797,8 @@ export default class Checkers extends OrknuxPlugin {
           "Plays the person's move and answers the new position. The move is in the game's notation - 11-15, a " +
           'capture 15x24, a multiple capture 15x24x31 (or just its first and last squares where that is unambiguous), ' +
           'c3-d4 on algebraic boards. An illegal move changes nothing and answers accepted false with the reason - a ' +
-          'compulsory capture, a capture that has to go on - and the legal moves. With reply true the engine answers ' +
-          'in the same call.',
+          'compulsory capture, a capture that has to go on - and the legal moves. On the engine\'s turn it is refused: ' +
+          'call checkers_engine_move. With reply true the engine answers in the same call.',
         params: [
           { name: 'move', type: 'string', description: 'The move, as the person wrote it: 11-15, 15x24x31, c3-d4.' },
           { ...GAME_PARAM },
@@ -2726,6 +2815,10 @@ export default class Checkers extends OrknuxPlugin {
           const game = gameFrom(given);
           if (game.over !== null) {
             return refusal(game, `the game is over - ${game.over.reason}; start a new one or take moves back with checkers_undo`);
+          }
+          const engine = engineSide(game);
+          if (engine !== 0 && game.side === engine) {
+            return refusal(game, `it is ${title(sideName(engine))}'s turn, and the engine plays ${title(sideName(engine))} - call checkers_engine_move for its move`);
           }
           const matched = matchMove(game.v, game.g, game.board, game.side, move, game.legal);
           if (matched.error !== undefined) {
@@ -2745,7 +2838,8 @@ export default class Checkers extends OrknuxPlugin {
         name: 'engine_move',
         description:
           "Has the engine choose and play the move for the side to move, and answers the new position with the move, " +
-          "the engine's evaluation from its own side (in men; +1.00 is a man ahead), how deep it looked and the line it expects.",
+          "the engine's evaluation from its own side (in men; +1.00 is a man ahead), how deep it looked and the line it expects. " +
+          "Where the engine plays one side it is refused on the person's turn; in a game between two people it plays for either.",
         params: [
           {
             name: 'level',
@@ -2761,6 +2855,10 @@ export default class Checkers extends OrknuxPlugin {
           const game = gameFrom(given);
           if (game.over !== null) {
             return refusal(game, `the game is over - ${game.over.reason}`);
+          }
+          const engine = engineSide(game);
+          if (engine !== 0 && game.side !== engine) {
+            return refusal(game, `it is ${title(sideName(game.side))}'s turn, and the person plays ${title(sideName(game.side))} - play their move with checkers_move first`);
           }
           const lead = engineReply(game, levelOf(game, level));
           return describe(game, { keep: true, lead });
@@ -2839,7 +2937,8 @@ export default class Checkers extends OrknuxPlugin {
           if (String(person ?? '').trim().length > 0) {
             setPlayers(game, personSide(game.v, person), levelOf(game, level));
           } else if (game.tags.Engine === undefined) {
-            setPlayers(game, -game.side, levelOf(game, level));
+            /* Nothing says who is who: the person has the move, rather than the engine moving for them. */
+            setPlayers(game, game.side, levelOf(game, level));
           } else if (Number(level) >= 1) {
             setPlayers(game, -engineSide(game), levelOf(game, level));
           }
