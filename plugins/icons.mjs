@@ -121,6 +121,21 @@ const DRAWN = [
     ],
   },
   {
+    /*
+     * A game rather than a service, so there is no mark to borrow: a knight,
+     * the piece nobody mistakes for anything else - the same outline the
+     * plugin's board picture draws, scaled down.
+     */
+    plugin: 'chess',
+    title: 'Chess',
+    why: 'a game has no mark to borrow',
+    paths: [
+      'M8.79 19.64h11.61c0-4.28-.73-7.64-2.44-10.39c-1.53-2.57-3.85-4.28-6.42-4.89l-.92-1.83l-1.22 2.14c-2.14 .92-3.67 2.75-4.58 5.19l-1.83 3.06c-.37 .61 0 1.41 .61 1.59l1.53 .49c.61 .18 1.22-.06 1.59-.55l.86-1.22c1.1-.18 2.2-.73 3.06-1.71c-.12 2.81-2.14 4.28-3.3 5.87c-.98 1.34-.98 2.2-.98 2.26z',
+      'M6.65 19.64h14.36v1.83h-14.36z',
+      'M14.29 5.77c1.83 1.34 3.06 3.67 3.42 6.84',
+    ],
+  },
+  {
     plugin: 'musescore',
     title: 'MuseScore',
     paths: [
@@ -191,7 +206,7 @@ for (const entry of BRANDED) {
 for (const drawn of DRAWN) {
   write(
     drawn.plugin,
-    (variant) => `  ${drawn.title}, for ${variant.for}. Drawn here, because neither collection publishes its mark.`,
+    (variant) => `  ${drawn.title}, for ${variant.for}. Drawn here, because ${drawn.why ?? 'neither collection publishes its mark'}.`,
     '0 0 24 24',
     (variant) =>
       `  <title>${drawn.title}</title>\n` +

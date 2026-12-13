@@ -150,6 +150,15 @@ allow `api.miro.com`.
 
     https://raw.githubusercontent.com/michjak-szymanski/orknux-extension/main/plugins/miro/miro.js
 
+**[chess](plugins/chess/chess.js)** plays chess with somebody in a chat: every
+move they type checked against the rules, a reply from an engine written for
+the sandbox's statement budget at ten levels, the board drawn as a picture or
+as text after each move, and the game ended by mate, stalemate, repetition, the
+fifty-move rule or a resignation. Pure computation - no network, nothing to set
+up.
+
+    https://raw.githubusercontent.com/michjak-szymanski/orknux-extension/main/plugins/chess/chess.js
+
 Each folder holds the plugin, its `plugin.json` marketplace manifest, the
 `README.md` that manifest names and the two icons — one file each, as the
 server loads them.

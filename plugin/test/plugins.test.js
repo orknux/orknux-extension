@@ -6342,6 +6342,8 @@ test('the sweeps below are sweeping something', () => {
     'activemq',
     'anki',
     'azure',
+
+    'chess',
     'confluence',
     'figma',
     'github',
