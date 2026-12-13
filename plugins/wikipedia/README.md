@@ -26,7 +26,10 @@ drafts.
 Every call takes the wiki to ask as its first argument, `wikipedia` - a
 Wikipedia connection, picked from a list in a workflow and passed by id from an
 agent. Every call that takes a title also takes a Wikipedia link instead - its
-host decides the language and, for `read`, its `#fragment` the section. And
+host decides the language and, for `read`, its `#fragment` the section. A link
+to another project than the connection's - a Wiktionary entry, a Commons file
+read through a Wikipedia connection - is refused rather than read as a
+Wikipedia title. And
 every call takes `language` last, so one agent can read the Polish article and
 the English one in the same turn without a second connection.
 

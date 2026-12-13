@@ -7359,6 +7359,47 @@ test('wikipedia finds another language, a project, and the front page', async ()
   assert.match(randomAsked[1].url, /^https:\/\/commons\.wikimedia\.org\/w\/api\.php\?/);
 });
 
+test("wikipedia reads a link only from the project it is on, and takes an address's language as the connection's own", async () => {
+  const url = new URL(`../../plugins/wikipedia/wikipedia.js`, import.meta.url);
+  const { default: Wikipedia } = await import(url.href);
+  const functions = Object.create(Wikipedia.prototype).functions();
+  const summary = functions.find((one) => one.name === 'summary');
+  const search = functions.find((one) => one.name === 'search');
+  const fake = wikipediaAnswering(({ query, host }) => {
+    if (query.list === 'search') return { query: { searchinfo: { totalhits: 0 }, search: [] } };
+    return { query: { pages: [{ title: query.titles, extract: 'Text.', fullurl: `https://${host}/wiki/${query.titles}` }] } };
+  });
+  const front = globalThis.orknux.http.get;
+  let polish;
+  let mobile;
+  let wiktionary;
+  let commons;
+  try {
+    globalThis.orknux.http.get = fake.get;
+    const wikipedia = wikipediaConnection({});
+    /* A link to another project under the same title is a different page, so it is refused rather than read from Wikipedia. */
+    assert.throws(() => summary.run(wikipedia, 'https://en.wiktionary.org/wiki/cat', ''), /that link is to en\.wiktionary\.org, on wiktionary\.org, and this connection reads wikipedia\.org/);
+    assert.throws(() => summary.run(wikipedia, 'https://commons.wikimedia.org/wiki/File:Train.jpg', ''), /on commons\.wikimedia\.org, and this connection reads wikipedia\.org/);
+    assert.equal(fake.asked.length, 0, 'nothing was asked');
+    mobile = summary.run(wikipedia, 'https://pl.m.wikipedia.org/wiki/Rybnik', '');
+    wiktionary = summary.run(wikipediaConnection({ project: 'wiktionary.org' }), 'https://pl.wiktionary.org/wiki/kot', '');
+    commons = summary.run(wikipediaConnection({ project: 'commons.wikimedia.org' }), 'https://commons.wikimedia.org/wiki/File:Train.jpg', '');
+
+    /* An address typed with its language and no Language field: that language, and a call may still ask another. */
+    const typed = wikipediaConnection({}, 'https://pl.wikipedia.org');
+    polish = summary.run(typed, 'Rybnik', '');
+    search.run(typed, 'x', 10, 'de');
+  } finally {
+    globalThis.orknux.http.get = front;
+  }
+  const hosts = fake.asked.map((one) => one.url.replace(/^https:\/\/([^/]+)\/.*$/, '$1'));
+  assert.deepEqual(hosts, ['pl.wikipedia.org', 'pl.wiktionary.org', 'commons.wikimedia.org', 'pl.wikipedia.org', 'de.wikipedia.org']);
+  assert.equal(mobile.language, 'pl');
+  assert.equal(wiktionary.language, 'pl');
+  assert.equal(commons.title, 'File:Train.jpg');
+  assert.equal(polish.language, 'pl');
+});
+
 test('wikipedia asks the wiki its connection names, and a connection test says which wiki that is', async () => {
   const url = new URL(`../../plugins/wikipedia/wikipedia.js`, import.meta.url);
   const { default: Wikipedia } = await import(url.href);

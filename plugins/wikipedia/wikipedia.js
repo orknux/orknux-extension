@@ -95,30 +95,58 @@ function plain(html) {
 }
 
 /**
- * Which wiki a call asks: its host, and the language it is in.
- *
- * The language is the call's, else the connection's, else English; the project is
- * the connection's, else Wikipedia. Both are checked as the pieces of a host name
- * they become, because they are typed by people and a model, and a slash or an
- * `@` in either would put the request somewhere else entirely.
+ * The Wikimedia projects that come in language editions, as `<language>.<project>`.
+ * Anything else - commons.wikimedia.org, www.wikidata.org - is one wiki at one host.
  */
-function wiki(settings, language) {
+const EDITIONS = ['wikipedia.org', 'wiktionary.org', 'wikiquote.org', 'wikibooks.org', 'wikisource.org', 'wikinews.org', 'wikiversity.org', 'wikivoyage.org'];
+
+/**
+ * A host taken apart into the language edition it names and its project:
+ * `pl.m.wikipedia.org` is Polish on wikipedia.org, while `commons.wikimedia.org`
+ * is a project of its own with no language - its first label is not one, and
+ * reading it as one is how it became commons.wikipedia.org.
+ */
+function hostParts(host) {
+  const bare = host.toLowerCase().replace(/^www\./, '').replace(/^([a-z0-9-]+)\.m\./, '$1.');
+  const labels = bare.split('.');
+  if (labels.length === 3 && EDITIONS.includes(labels.slice(1).join('.')) && /^[a-z][a-z0-9-]{0,30}$/.test(labels[0])) {
+    return { language: labels[0], project: labels.slice(1).join('.') };
+  }
+  return { language: '', project: bare };
+}
+
+/** The connection's project, checked as the host name it becomes and taken apart as `hostParts` does. */
+function projectOf(settings) {
   const project = (text(at(settings, 'project')) || 'wikipedia.org').toLowerCase().replace(/^https?:\/\//, '').replace(/\/.*$/, '');
   if (!/^[a-z0-9-]+(\.[a-z0-9-]+)+$/.test(project)) {
     throw new Error(`the connection's project "${project}" is not a host name like wikipedia.org or wiktionary.org`);
   }
+  return hostParts(project);
+}
+
+/**
+ * Which wiki a call asks: its host, and the language it is in.
+ *
+ * The language is the call's, else the connection's, else the one its project
+ * was written with (pl.wikipedia.org), else English; the project is the
+ * connection's, else Wikipedia. Both are checked as the pieces of a host name
+ * they become, because they are typed by people and a model, and a slash or an
+ * `@` in either would put the request somewhere else entirely.
+ */
+function wiki(settings, language) {
+  const parts = projectOf(settings);
   /*
-   * A project of three labels or more is a host already - commons.wikimedia.org,
-   * www.wikidata.org - and has no language editions to put in front of it.
+   * A project of three labels or more that names no language edition is a
+   * host already - commons.wikimedia.org - and has none to put in front of it.
    */
-  if (project.split('.').length > 2) {
-    return { host: project, language: '' };
+  if (parts.language === '' && parts.project.split('.').length > 2) {
+    return { host: parts.project, language: '' };
   }
-  const chosen = (text(language) || text(at(settings, 'language')) || 'en').toLowerCase();
+  const chosen = (text(language) || text(at(settings, 'language')) || parts.language || 'en').toLowerCase();
   if (!/^[a-z][a-z0-9-]{0,30}$/.test(chosen)) {
     throw new Error(`"${chosen}" is not a language edition - write its code, like en, de, pl or zh-yue`);
   }
-  return { host: `${chosen}.${project}`, language: chosen };
+  return { host: `${chosen}.${parts.project}`, language: chosen };
 }
 
 /**
@@ -229,16 +257,26 @@ function api(settings, language, query) {
  * What the model wrote as a title, made into a title and a wiki.
  *
  * A model as often has a link as a name - somebody pasted it, a search
- * answered it - so a Wikipedia address is taken as well: its host decides the
- * language and its fragment the section, which is what the link meant.
+ * answered it - so a wiki address is taken as well: its host decides the
+ * language and its fragment the section, which is what the link meant. Its
+ * project has to be the connection's: a Wiktionary link read from Wikipedia
+ * would answer a different page under the same title, so it is refused.
  */
-function titled(given, language) {
+function titled(settings, given, language) {
   const written = text(given);
   if (written.length === 0) {
     throw new Error('no article title was given');
   }
-  const link = /^https?:\/\/([a-z0-9-]+)\.(?:m\.)?[a-z0-9-]+\.org\/wiki\/([^?#]+)(?:\?[^#]*)?(?:#(.*))?$/i.exec(written);
+  const link = /^https?:\/\/([a-z0-9.-]+)\/wiki\/([^?#]+)(?:\?[^#]*)?(?:#(.*))?$/i.exec(written);
   if (link !== null) {
+    const linked = hostParts(link[1]);
+    const mine = projectOf(settings);
+    if (linked.project !== mine.project) {
+      throw new Error(
+        `that link is to ${link[1].toLowerCase()}, on ${linked.project}, and this connection reads ${mine.project} - ` +
+          `use a connection whose project is ${linked.project}, or give the title on its own`,
+      );
+    }
     let title = link[2];
     let fragment = link[3] ?? '';
     try {
@@ -247,7 +285,7 @@ function titled(given, language) {
     } catch (malformed) {
       /* An address with a stray % is still mostly a title. */
     }
-    return { title: title.replace(/_/g, ' '), language: link[1].toLowerCase(), section: fragment.replace(/_/g, ' ') };
+    return { title: title.replace(/_/g, ' '), language: linked.language, section: fragment.replace(/_/g, ' ') };
   }
   return { title: written, language: text(language), section: '' };
 }
@@ -474,15 +512,16 @@ function siteOf(connection) {
   const fields = connection.fields ?? {};
   const language = text(fields.language);
   /*
-   * An address typed as https://de.wikipedia.org names its language too; with
-   * a language field beside it, only the project part of it counts.
+   * An address typed as https://de.wikipedia.org names its language too: it is
+   * the connection's language where the Language field is empty, and only its
+   * project part counts as the project - so a call naming another language
+   * still gets it, rather than being sent to de.wikipedia.org regardless.
    */
   const address = /^https?:\/\/(?:www\.)?([^/:?#]+)/i.exec(text(connection.url));
-  const host = address === null ? '' : address[1].toLowerCase();
-  const fromAddress = language.length > 0 ? host.split('.').slice(-2).join('.') : host;
+  const fromAddress = hostParts(address === null ? '' : address[1]);
   return {
-    language,
-    project: text(fields.project) || fromAddress,
+    language: language || fromAddress.language,
+    project: text(fields.project) || fromAddress.project,
     contact: text(fields.contact),
   };
 }
@@ -778,7 +817,7 @@ looks wrong, say so to the person.`,
         returnType: 'Summary',
         run: (wikipedia, title, language) => {
           const settings = siteOf(wikipedia);
-          const asked = titled(title, language);
+          const asked = titled(settings, title, language);
           const answered = api(settings, asked.language, {
             action: 'query',
             titles: asked.title,
@@ -857,7 +896,7 @@ looks wrong, say so to the person.`,
         returnType: 'map',
         run: (wikipedia, title, language) => {
           const settings = siteOf(wikipedia);
-          const asked = titled(title, language);
+          const asked = titled(settings, title, language);
           const { answered, page } = wholeText(settings, asked);
           const { body, sections } = cut(at(page, 'extract'));
           const answer = {
@@ -916,7 +955,7 @@ looks wrong, say so to the person.`,
         returnType: 'map',
         run: (wikipedia, title, section, maxChars, offset, language) => {
           const settings = siteOf(wikipedia);
-          const asked = titled(title, language);
+          const asked = titled(settings, title, language);
           const { answered, page } = wholeText(settings, asked);
           const { body, sections } = cut(at(page, 'extract'));
           const wanted = text(section) || asked.section;
@@ -967,7 +1006,7 @@ looks wrong, say so to the person.`,
         returnType: 'map',
         run: (wikipedia, title, limit, language) => {
           const settings = siteOf(wikipedia);
-          const asked = titled(title, language);
+          const asked = titled(settings, title, language);
           const answered = api(settings, asked.language, {
             action: 'query',
             titles: asked.title,
@@ -1005,7 +1044,7 @@ looks wrong, say so to the person.`,
         returnType: 'map',
         run: (wikipedia, title, language) => {
           const settings = siteOf(wikipedia);
-          const asked = titled(title, language);
+          const asked = titled(settings, title, language);
           const answered = api(settings, asked.language, {
             action: 'query',
             titles: asked.title,
@@ -1051,7 +1090,7 @@ looks wrong, say so to the person.`,
         returnType: 'map',
         run: (wikipedia, title, target, language) => {
           const settings = siteOf(wikipedia);
-          const asked = titled(title, language);
+          const asked = titled(settings, title, language);
           const answered = api(settings, asked.language, {
             action: 'query',
             titles: asked.title,
