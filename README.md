@@ -175,6 +175,17 @@ permission and no capability.
 
     https://raw.githubusercontent.com/michjak-szymanski/orknux-extension/main/plugins/go/go.js
 
+**[tubealfred](plugins/tubealfred/tubealfred.js)** reads public YouTube
+through [TubeAlfred](https://tubealfred.com) - a video's transcript in the
+language asked for, read in windows, its comments and their replies, its
+details, a channel and its videos, Shorts, streams, playlists and posts, a
+playlist, a search, a hashtag and what is trending. Read-only, with a
+TubeAlfred API key as a connection's secret and no YouTube API key; the key
+goes to `api.tubealfred.com` and nowhere else, which the proxy rules have to
+allow.
+
+    https://raw.githubusercontent.com/michjak-szymanski/orknux-extension/main/plugins/tubealfred/tubealfred.js
+
 Each folder holds the plugin, its `plugin.json` marketplace manifest, the
 `README.md` that manifest names and the two icons — one file each, as the
 server loads them.

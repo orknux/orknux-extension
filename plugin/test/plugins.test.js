@@ -6361,6 +6361,8 @@ test('the sweeps below are sweeping something', () => {
     'slack',
     'teams',
     'wikipedia',
+
+    'tubealfred',
   ]);
 });
 
@@ -8235,6 +8237,159 @@ function miroAnswering(overrides = {}) {
     [`POST ${MIRO_PATH}/sticky_notes`]: (what) => reply(201, miroItem('50', 'sticky_note', { data: what.body.data, style: what.body.style, position: what.body.position, parent: what.body.parent })),
     [`PATCH ${MIRO_PATH}/sticky_notes/10`]: (what) => reply(200, miroItem('10', 'sticky_note', { data: what.body.data ?? { content: '<p>Fast</p>' }, style: what.body.style, position: what.body.position })),
     [`DELETE ${MIRO_PATH}/connectors/77`]: () => reply(204),
+
+test('the tubealfred plugin declares what the server would accept', async () => {
+  const inspected = await inspect(shipped('tubealfred'));
+
+  assert.equal(inspected.id, 'tubealfred');
+  assert.deepEqual(validate(inspected), []);
+
+  /* A connection kind of its own: TubeAlfred's API, a transcript language, and a check. */
+  assert.equal(inspected.connectionTypes.length, 1);
+  const [kind] = inspected.connectionTypes;
+  assert.deepEqual([kind.name, kind.label, kind.defaultUrl, kind.checks], ['tubealfred', 'TubeAlfred', 'https://api.tubealfred.com', true]);
+  assert.deepEqual(kind.fields.map((field) => field.name), ['language']);
+  assert.ok(kind.guide.length <= 4000, `the guide is ${kind.guide.length} characters`);
+  assert.match(kind.guide, /youtube\.read/);
+  assert.match(kind.guide, /billing\.read/);
+
+  assert.deepEqual(inspected.parameters, []);
+  assert.deepEqual(inspected.permissions, []);
+  assert.deepEqual(inspected.capabilities, ['NETWORK_REQUEST']);
+
+  const surface = [
+    'search', 'hashtag', 'video', 'transcript', 'comments', 'replies', 'channel', 'channelTab',
+    'playlist', 'trending', 'related', 'resolve', 'usage',
+  ];
+  assert.deepEqual(inspected.functions.map((declared) => declared.name), surface);
+  assert.deepEqual(inspected.tools.map((declared) => declared.name), surface);
+  for (const declared of inspected.functions) {
+    assert.deepEqual([declared.params[0].name, declared.params[0].type], ['tubealfred', 'connection'], `${declared.name} takes TubeAlfred first`);
+    /* Read-only, said in every description, and nothing named as though it were not. */
+    assert.match(declared.description, /Reads only\.$/, `${declared.name} says it only reads`);
+    assert.doesNotMatch(declared.name, /post|create|update|delete|write|like|subscribe/i);
+  }
+  assert.deepEqual(inspected.skills.map((one) => one.id), ['tubealfred-youtube-research']);
+  /* An example in a skill is written the way a model emits it: JSON, never a signature - and it parses. */
+  const [skill] = inspected.skills;
+  assert.doesNotMatch(skill.content, /tubealfred_\w+\(/);
+  const examples = [...skill.content.matchAll(/tubealfred_(\w+) (\{.*\})/g)];
+  assert.ok(examples.length >= 3);
+  for (const [, name, json] of examples) {
+    assert.ok(surface.includes(name), `the skill's example calls ${name}, which is not a tool`);
+    assert.equal(JSON.parse(json).tubealfred, 5);
+  }
+});
+
+const TA_KEY = 'ta_live_Q7wErTy9uIoP4aSdFgHj';
+
+/** A TubeAlfred connection as the server hands one of the plugin's own kind across. */
+function tubeConnection(more = {}) {
+  return {
+    id: 5,
+    type: 'HTTP',
+    pluginType: 'tubealfred/tubealfred',
+    url: 'https://api.tubealfred.com',
+    authType: 'API_KEY',
+    secret: TA_KEY,
+    headers: { Authorization: TA_KEY },
+    fields: { language: '' },
+    ...more,
+  };
+}
+
+/** A transcript long enough to need windows. */
+const TA_SEGMENTS = Array.from({ length: 400 }, (_, index) => ({
+  text: `Line number ${index} of the talk, said plainly.`,
+  start_ms: String(index * 2000),
+  end_ms: String(index * 2000 + 2000),
+  start_time_text: `${Math.floor(index * 2 / 60)}:${String((index * 2) % 60).padStart(2, '0')}`,
+}));
+
+/**
+ * TubeAlfred answering as its documentation shows - the envelope, the lists,
+ * the flat error bodies - and remembering every request. Routed by method and
+ * path without the query; the query is the test's to read.
+ */
+function tubeAnswering(overrides = {}) {
+  const asked = [];
+  const ok = (data, headers = {}) => ({ status: 200, headers, body: JSON.stringify({ status: 'success', data }), json: { status: 'success', data } });
+  const video = (id, title) => ({
+    type: 'video', id, url: `https://www.youtube.com/watch?v=${id}`, title, description: 'A snippet.',
+    thumbnail: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
+    channel: { id: 'UCuAXFkgsw1L7xaCfnd5JJOw', title: 'Rick Astley', handle: '@RickAstleyYT', thumbnail: 'https://yt3.ggpht.com/x.jpg' },
+    view_count_text: '1.2M views', view_count_int: 1200000, published_time_text: '3 days ago', published_time: '2026-06-06T00:00:00Z',
+    length_text: '12:04', length_seconds: 724, badges: [],
+  });
+  const short = (id) => ({ type: 'short', id, url: `https://www.youtube.com/shorts/${id}`, title: `Short ${id}`, view_count_int: 4100000, description: '' });
+  const comment = (id, content) => ({
+    id, content, published_time_text: '3 weeks ago', published_time: '2026-05-08T00:00:00Z', reply_level: 0,
+    author: { name: 'Kevin', channel_id: 'UCKevin', is_verified: false, is_creator: id === 'Ugz2', avatar_url: 'https://yt3.ggpht.com/k.jpg' },
+    engagement: { likes: 1240, replies: 17 },
+  });
+  const routes = {
+    'GET /v1/youtube/search': (what) => ok({
+      videos: [video('a1B2c3D4e5F', 'How to Learn Anything')], channels: [{ id: 'UCExample', title: 'Everyday', handle: '@Everyday', subscriber_count_text: '300K subscribers' }],
+      playlists: [{ id: 'PLExample', title: 'How-To', video_count_text: '42 videos', url: 'https://www.youtube.com/playlist?list=PLExample' }],
+      shorts: [short('gH7jK9LmN2Q')], shelves: [], lives: [],
+      continuation_token: what.url.includes('continuation_token=') ? '' : 'EpcDEgxob3ctdG8tbGVhcm4GogD',
+    }),
+    'GET /v1/youtube/search/hashtag': () => ok({ videos: [video('h2J4k6L8m0N', '#howto tip')], channels: [], playlists: [], shorts: [], shelves: [], lives: [], continuation_token: 'EpcDEgjob3d0bw' }),
+    'GET /v1/youtube/video/dQw4w9WgXcQ': () => ok({
+      id: 'dQw4w9WgXcQ', type: 'video', title: 'Never Gonna Give You Up', description: 'The official video.',
+      comment_count_int: 2400000, like_count_int: 17000000, view_count_int: 1683420000, publish_date: '2009-10-25T00:00:00Z',
+      channel: { id: 'UCuAXFkgsw1L7xaCfnd5JJOw', url: 'https://www.youtube.com/channel/UCuAXFkgsw1L7xaCfnd5JJOw', handle: '@RickAstleyYT', title: 'Rick Astley' },
+      duration_ms: 213000, duration_formatted: '3:33', keywords: ['rick astley'],
+      transcript: TA_SEGMENTS, transcript_only_text: 'We are no strangers', watch_next_videos: [],
+    }),
+    'GET /v1/youtube/video/dQw4w9WgXcQ/enhanced': () => ok({
+      id: 'dQw4w9WgXcQ', title: 'Never Gonna Give You Up', description: 'x', view_count_int: 1, like_count_int: 2, comment_count_int: 3,
+      publish_date: '2009-10-25T00:00:00Z', channel: { id: 'UCuAXFkgsw1L7xaCfnd5JJOw', title: 'Rick Astley' }, duration_ms: 213000, duration_formatted: '3:33',
+      category: 'Music', category_id: '10', is_live: false, is_upcoming: false,
+      chapters: [{ title: 'Opening verse', start_ms: 0, end_ms: 35000 }], related_videos: [],
+    }),
+    'GET /v1/youtube/video/dQw4w9WgXcQ/transcript/fast': (what) => ok({
+      video_id: 'dQw4w9WgXcQ', type: 'video', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      language: what.url.includes('language=es') ? 'English' : 'English', language_code: 'en', is_auto_generated: false,
+      transcript: TA_SEGMENTS, transcript_only_text: TA_SEGMENTS.map((one) => one.text).join('\n'),
+      available_tracks: [{ language_code: 'en', language_name: 'English', kind: 'manual', is_translatable: true }],
+    }),
+    'GET /v1/youtube/video/dQw4w9WgXcQ/comments': () => ok({ comments: [comment('Ugx1', 'This song never gets old.'), comment('Ugz2', 'Thanks all!')], continuation_token: 'EkMSC2RRdzR3', total_fetched: 2 }),
+    'POST /v1/youtube/video/dQw4w9WgXcQ/comments/page': () => ok({ comments: [comment('Ugx3', 'Page two.')], continuation_token: '', total_fetched: 1 }),
+    'GET /v1/youtube/video/dQw4w9WgXcQ/comments/UgxKREW.B7N3x/replies': () => ok({ comments: [comment('UgxKREW.B7N3xR', 'Agreed.')], continuation_token: 'Eg0SC2RR', parent_comment_id: 'UgxKREW.B7N3x' }),
+    'POST /v1/youtube/video/dQw4w9WgXcQ/comments/UgxKREW.B7N3x/replies/page': () => ok({ comments: [], parent_comment_id: 'UgxKREW.B7N3x' }),
+    'GET /v1/youtube/video/dQw4w9WgXcQ/related': () => ok({ related_videos: [{ id: 'oHg5SJYRHA0', title: 'Together Forever', channel: { id: 'UCuAXFkgsw1L7xaCfnd5JJOw', title: 'Rick Astley' }, view_count_int: 1200000, duration_text: '3:33' }], continuation_token: 'EoYDEgty' }),
+    'GET /v1/youtube/channel/%40mkbhd': () => ok({
+      channel_id: 'UCBJycsmduvYEL83R_U4JriQ', channel: 'Marques Brownlee', name: 'Marques Brownlee', description: 'Quality Tech Videos.',
+      subscriber_count_int: 19500000, video_count_int: 1700, view_count_int: 3800000000, joined_date_text: 'Joined Mar 21, 2008',
+      links: ['https://mkbhd.com'], country: 'US', email: null,
+    }),
+    'GET /v1/youtube/channel/%40mkbhd/about': () => ok({
+      channel_id: 'UCBJycsmduvYEL83R_U4JriQ', name: 'Marques Brownlee', description: 'Quality Tech Videos.', country: 'United States',
+      joined_date: 'Mar 21, 2008', total_views_int: 3800000000, video_count_int: 1700, subscriber_count_int: 19500000,
+      links: [{ title: 'Website', url: 'https://mkbhd.com', favicon: 'https://www.google.com/s2/favicons?domain=mkbhd.com' }], is_family_safe: true,
+    }),
+    'GET /v1/youtube/channel/%40mkbhd/videos': () => ok({ videos: [video('h1lJrUFRwsk', 'Reviewing The Last Folding Phone')], continuation_token: '4qmFsgKK' }),
+    'GET /v1/youtube/channel/%40mkbhd/shorts': () => ok({ success: true, videos: [], channels: [], playlists: [], shorts: [short('YXxz9LkpAEM')], shelves: [], lives: [], continuation_token: '4qmFsgKKs' }),
+    'GET /v1/youtube/channel/%40mkbhd/streams': () => ok({ videos: [video('LiveLiveL1v', 'Live Q&A')] }),
+    'GET /v1/youtube/channel/%40mkbhd/playlists': () => ok({ playlists: [{ id: 'PLBsP89CPrMeNJ_OZTMpyDuBe2bZzL5J9p', title: 'The MKBHD Studio', video_count: 14, url: 'https://www.youtube.com/playlist?list=PLBsP89CPrMeNJ_OZTMpyDuBe2bZzL5J9p' }], continuation_token: '' }),
+    'GET /v1/youtube/channel/%40mkbhd/community': () => ok({
+      posts: [{ id: 'UgkxPost', content: 'New video drops tomorrow.', published_time_text: '5 days ago', like_count: 32100, comment_count: 1820, author: { name: 'Marques Brownlee' }, attachments: [] }],
+      continuation_token: '4qmFsgKKc', has_community_tab: true,
+    }),
+    'GET /v1/youtube/playlist/PLBsP89CPrMeNJ_OZTMpyDuBe2bZzL5J9p': () => ok({
+      id: 'PLBsP89CPrMeNJ_OZTMpyDuBe2bZzL5J9p', title: 'The MKBHD Studio', description: 'Behind the scenes.', video_count: 14, view_count: '1.2M views',
+      author: { name: 'Marques Brownlee', channel_id: 'UCBJycsmduvYEL83R_U4JriQ' },
+      videos: [{ id: 'Q2L9wWcDdBI', title: 'How I Built My Studio', channel: { id: 'UCBJycsmduvYEL83R_U4JriQ', title: 'Marques Brownlee' }, duration_text: '14:21', duration_seconds: 861, index: 1 }],
+      continuation_token: '4qmFsgKKp',
+    }),
+    'GET /v1/youtube/trending': () => ok({ videos: [{ id: 'trendVideo1', title: 'The Future of Creator Tools', view_count_int: 1200000, duration_text: '3:33' }], categories: ['Now', 'Music'] }),
+    'GET /v1/youtube/trending/shorts': () => ok({ success: true, shorts: [{ id: 'trendShort1', url: 'https://www.youtube.com/watch?v=trendShort1', title: 'A workflow in 45 seconds', view_count_int: 4100000, publish_date: '2026-06-06T00:00:00Z', duration_formatted: '0:45' }] }),
+    'GET /v1/youtube/utility/resolve': () => ok({ original_url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', type: 'video', video_id: 'dQw4w9WgXcQ', canonical_url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', is_short: false, is_live: false }),
+    'GET /v1/billing/usage': () => ok(
+      { credits_remaining: 41, plan: 'free', period: { used: 9 }, api_key: TA_KEY, keys: [{ token: 'x' }] },
+      { 'X-RateLimit-Limit': '60', 'X-RateLimit-Remaining': '58' },
+    ),
     ...overrides,
   };
   return {
@@ -8249,6 +8404,13 @@ function miroAnswering(overrides = {}) {
       const path = what.url.split('?')[0].replace(/^https:\/\/api\.miro\.com/, '');
       const route = routes[`${what.method} ${path}`];
       if (route === undefined) return reply(404, { type: 'error', status: 404, code: 'notFound', message: `nothing at ${what.method} ${path}` });
+
+      const path = bare.replace(/^https:\/\/api\.tubealfred\.com/, '');
+      const route = routes[`${what.method} ${path}`];
+      if (route === undefined) {
+        const body = { error: 'Not Found', message: 'Video not found or unavailable.', code: 'YOUTUBE_VIDEO_NOT_FOUND', statusCode: 404, correlationId: 'req_01JY' };
+        return { status: 404, headers: {}, body: JSON.stringify(body), json: body };
+      }
       return route(what);
     },
   };
@@ -8263,6 +8425,11 @@ async function miroPlugin() {
   const url = new URL('../../plugins/miro/miro.js', import.meta.url);
   const { default: Miro } = await import(url.href);
   const plugin = Object.create(Miro.prototype);
+
+async function tubePlugin() {
+  const url = new URL('../../plugins/tubealfred/tubealfred.js', import.meta.url);
+  const { default: TubeAlfred } = await import(url.href);
+  const plugin = Object.create(TubeAlfred.prototype);
   const functions = plugin.functions();
   return { plugin, call: (name) => functions.find((one) => one.name === name) };
 }
@@ -9299,4 +9466,357 @@ test('go: the skill shows every call the way a model sends it', async () => {
     assert.ok(tools.has(name), `${name} is not a tool`);
     assert.doesNotThrow(() => JSON.parse(args.replace(/\s+/g, ' ')), `${name} with ${args}`);
   }
+
+/** Runs `body` with TubeAlfred faked, and puts the real door back whatever happens. */
+function withTube(fake, body) {
+  const front = globalThis.orknux.http.request;
+  try {
+    globalThis.orknux.http.request = fake.request;
+    return body();
+  } finally {
+    globalThis.orknux.http.request = front;
+  }
+}
+
+/** The query of a request, decoded. */
+function queryOfAsked(what) {
+  const query = {};
+  const [, search = ''] = what.url.split('?');
+  for (const pair of search.split('&').filter(Boolean)) {
+    const [key, value = ''] = pair.split('=');
+    query[key] = decodeURIComponent(value);
+  }
+  return query;
+}
+
+test('tubealfred searches, reads videos, transcripts in windows, comments and replies', async () => {
+  const { call } = await tubePlugin();
+  const ta = tubeConnection();
+  const fake = tubeAnswering();
+
+  const searched = withTube(fake, () => call('search').run(ta, 'how to learn & grow #1?', 'video', 'popularity', 'MONTH', 'all', '@Everyday', ''));
+  const [ask] = fake.asked;
+  assert.equal(ask.method, 'GET');
+  assert.equal(ask.headers.authorization, `Bearer ${TA_KEY}`);
+  /* Every word is encoded: & and # and ? cannot break the query apart. */
+  assert.ok(ask.url.startsWith('https://api.tubealfred.com/v1/youtube/search?query=how%20to%20learn%20%26%20grow%20%231%3F&'));
+  assert.deepEqual(queryOfAsked(ask), {
+    query: 'how to learn & grow #1?', type: 'video', sort: 'popularity', upload_date: 'month', duration: 'all', channel_id: '@Everyday',
+  });
+  assert.deepEqual(searched.videos, [{
+    id: 'a1B2c3D4e5F', title: 'How to Learn Anything', url: 'https://www.youtube.com/watch?v=a1B2c3D4e5F',
+    channel: { id: 'UCuAXFkgsw1L7xaCfnd5JJOw', title: 'Rick Astley', handle: '@RickAstleyYT' },
+    views: 1200000, published: '2026-06-06T00:00:00Z', duration: '12:04', description: 'A snippet.',
+  }]);
+  assert.deepEqual(searched.channels, [{ id: 'UCExample', title: 'Everyday', handle: '@Everyday', subscribers: '300K subscribers' }]);
+  assert.deepEqual(searched.playlists, [{ id: 'PLExample', title: 'How-To', videos: '42 videos', url: 'https://www.youtube.com/playlist?list=PLExample' }]);
+  assert.equal(searched.shorts[0].id, 'gH7jK9LmN2Q');
+  assert.equal(searched.continuation, 'EpcDEgxob3ctdG8tbGVhcm4GogD');
+  assert.throws(() => call('search').run(ta, 'x', 'podcast', '', '', '', '', ''), /type has to be one of all, video/);
+  assert.throws(() => call('search').run(ta, '   ', 'all', '', '', '', '', ''), /nothing to search for/);
+
+  /* The next page is the same call with the continuation as a query value. */
+  const more = withTube(fake, () => call('search').run(ta, 'how to', 'all', 'relevance', 'all', 'all', '', 'EpcDEgxob3ctdG8tbGVhcm4GogD'));
+  assert.equal(queryOfAsked(fake.asked[1]).continuation_token, 'EpcDEgxob3ctdG8tbGVhcm4GogD');
+  assert.equal(more.continuation, null);
+
+  const tagged = withTube(fake, () => call('hashtag').run(ta, '#howto', ''));
+  assert.equal(queryOfAsked(fake.asked[2]).hashtag, '#howto');
+  assert.deepEqual([tagged.hashtag, tagged.videos[0].id, tagged.continuation], ['#howto', 'h2J4k6L8m0N', 'EpcDEgjob3d0bw']);
+  assert.throws(() => call('hashtag').run(ta, '#two words', ''), /is not a hashtag/);
+
+  /* A link of any of YouTube's shapes is a video id; the details leave the transcript to transcript. */
+  const links = [
+    'dQw4w9WgXcQ',
+    'https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s',
+    'https://youtu.be/dQw4w9WgXcQ?si=abc',
+    'youtube.com/shorts/dQw4w9WgXcQ',
+    'https://m.youtube.com/live/dQw4w9WgXcQ',
+    'https://www.youtube-nocookie.com/embed/dQw4w9WgXcQ',
+  ];
+  const read = withTube(fake, () => links.map((link) => call('video').run(ta, link, false)));
+  for (const one of fake.asked.slice(3)) assert.equal(one.url, 'https://api.tubealfred.com/v1/youtube/video/dQw4w9WgXcQ');
+  assert.deepEqual(read[0], {
+    id: 'dQw4w9WgXcQ', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', title: 'Never Gonna Give You Up',
+    channel: { id: 'UCuAXFkgsw1L7xaCfnd5JJOw', title: 'Rick Astley', handle: '@RickAstleyYT' },
+    views: 1683420000, likes: 17000000, comments: 2400000, published: '2009-10-25T00:00:00Z', duration: '3:33',
+    description: 'The official video.', keywords: ['rick astley'], hasTranscript: true,
+  });
+  const enhanced = withTube(fake, () => call('video').run(ta, 'dQw4w9WgXcQ', true));
+  assert.deepEqual([enhanced.category, enhanced.live, enhanced.chapters], ['Music', false, [{ title: 'Opening verse', startMs: 0 }]]);
+  assert.throws(() => call('video').run(ta, 'https://www.youtube.com/playlist?list=PL1', false), /not to one video/);
+  assert.throws(() => call('video').run(ta, 'https://evil.example/watch?v=dQw4w9WgXcQ', false), /is not a video id/);
+  assert.throws(() => call('video').run(ta, '../../billing/usage', false), /is not a video id/);
+
+  /* A transcript in windows that end on a line, read on from nextOffset, in the language asked. */
+  const transcriptFake = tubeAnswering();
+  const opening = withTube(transcriptFake, () => call('transcript').run(ta, 'dQw4w9WgXcQ', 'es', 'manual', 1000, 0, true));
+  assert.deepEqual(queryOfAsked(transcriptFake.asked[0]), { language: 'es', kind: 'manual' });
+  assert.match(opening.text, /^\[0:00\] Line number 0 of the talk, said plainly\.\n\[0:02\] Line number 1/);
+  assert.ok(opening.text.length <= 1000);
+  assert.match(opening.text, /plainly\.$/);
+  assert.equal(opening.offset, 0);
+  assert.ok(opening.nextOffset > 700 && opening.nextOffset <= 1000);
+  assert.deepEqual(opening.tracks, [{ language: 'en', name: 'English', kind: 'manual' }]);
+  assert.match(opening.note, /no es captions were found/);
+  const next = withTube(transcriptFake, () => call('transcript').run(ta, 'dQw4w9WgXcQ', 'es', 'manual', 1000, opening.nextOffset, true));
+  assert.match(next.text, /^\[\d+:\d\d\] Line number \d+ of the talk/);
+  /* The windows join into the whole, with nothing lost between them. */
+  let whole = '';
+  let offset = 0;
+  withTube(tubeAnswering(), () => {
+    for (;;) {
+      const part = call('transcript').run(ta, 'dQw4w9WgXcQ', '', 'any', 5000, offset, false);
+      whole += `${part.text}\n`;
+      if (part.nextOffset === null) break;
+      offset = part.nextOffset;
+    }
+  });
+  assert.equal(whole.trim(), TA_SEGMENTS.map((one) => one.text).join('\n'));
+  /* The connection's language is asked where a call names none; a code that is not one is refused unsent. */
+  const polish = tubeAnswering();
+  withTube(polish, () => call('transcript').run(tubeConnection({ fields: { language: 'pl' } }), 'dQw4w9WgXcQ', '', 'any', 8000, 0, true));
+  assert.equal(queryOfAsked(polish.asked[0]).language, 'pl');
+  assert.throws(() => call('transcript').run(ta, 'dQw4w9WgXcQ', 'en&kind=x', 'any', 8000, 0, true), /is not a language code/);
+
+  /* Comments: the first page by GET with its sort and count, the next by POST with the token in the body. */
+  const talk = tubeAnswering();
+  const top = withTube(talk, () => call('comments').run(ta, 'dQw4w9WgXcQ', 'newest', 500, ''));
+  assert.deepEqual([talk.asked[0].method, queryOfAsked(talk.asked[0])], ['GET', { count: '100', sort: 'newest' }]);
+  assert.deepEqual(top.comments[0], { id: 'Ugx1', text: 'This song never gets old.', author: 'Kevin', published: '2026-05-08T00:00:00Z', likes: 1240, replies: 17 });
+  assert.equal(top.comments[1].byCreator, true);
+  assert.equal(top.continuation, 'EkMSC2RRdzR3');
+  const second = withTube(talk, () => call('comments').run(ta, 'dQw4w9WgXcQ', 'top', 20, top.continuation));
+  assert.equal(talk.asked[1].method, 'POST');
+  assert.equal(talk.asked[1].url, 'https://api.tubealfred.com/v1/youtube/video/dQw4w9WgXcQ/comments/page');
+  assert.deepEqual(talk.asked[1].body, { continuation_token: 'EkMSC2RRdzR3', count: 20 });
+  assert.deepEqual([second.comments.length, second.continuation], [1, null]);
+  assert.throws(() => call('comments').run(ta, 'dQw4w9WgXcQ', 'top', 20, 'two\nlines'), /not one a TubeAlfred call answered/);
+
+  const replies = withTube(talk, () => call('replies').run(ta, 'dQw4w9WgXcQ', 'UgxKREW.B7N3x', 50, ''));
+  assert.equal(talk.asked[2].url, 'https://api.tubealfred.com/v1/youtube/video/dQw4w9WgXcQ/comments/UgxKREW.B7N3x/replies?count=50');
+  assert.deepEqual([replies.comment, replies.replies[0].text, replies.continuation], ['UgxKREW.B7N3x', 'Agreed.', 'Eg0SC2RR']);
+  withTube(talk, () => call('replies').run(ta, 'dQw4w9WgXcQ', 'UgxKREW.B7N3x', 50, 'Eg0SC2RR'));
+  assert.deepEqual([talk.asked[3].method, talk.asked[3].body], ['POST', { continuation_token: 'Eg0SC2RR', count: 50 }]);
+  /* A comment id cannot step out of its path. */
+  for (const bad of ['..', '../../billing/usage', 'a/b', 'a?b', '']) {
+    assert.throws(() => call('replies').run(ta, 'dQw4w9WgXcQ', bad, 50, ''), /is not a comment id/);
+  }
+  assert.equal(talk.asked.length, 4);
+});
+
+test('tubealfred reads channels, their tabs, playlists, trending, related, links and usage', async () => {
+  const { call } = await tubePlugin();
+  const ta = tubeConnection();
+  const fake = tubeAnswering();
+
+  /* A handle, a link to it and a link to its videos tab all name the same channel, encoded into the path. */
+  const channels = withTube(fake, () => ['@mkbhd', 'https://www.youtube.com/@mkbhd', 'https://youtube.com/@mkbhd/videos'].map((one) => call('channel').run(ta, one, false)));
+  for (const one of fake.asked) assert.equal(one.url, 'https://api.tubealfred.com/v1/youtube/channel/%40mkbhd');
+  assert.deepEqual(channels[0], {
+    id: 'UCBJycsmduvYEL83R_U4JriQ', name: 'Marques Brownlee', url: 'https://www.youtube.com/channel/UCBJycsmduvYEL83R_U4JriQ',
+    subscribers: 19500000, videos: 1700, views: 3800000000, joined: 'Joined Mar 21, 2008', country: 'US',
+    description: 'Quality Tech Videos.', links: ['https://mkbhd.com'],
+  });
+  const about = withTube(fake, () => call('channel').run(ta, '@mkbhd', true));
+  assert.deepEqual([about.country, about.links, about.familySafe], ['United States', [{ title: 'Website', url: 'https://mkbhd.com' }], true]);
+  /* Any script in a handle is encoded, and nothing that changes the path gets through. */
+  const unicode = tubeAnswering();
+  withTube(unicode, () => assert.throws(() => call('channel').run(ta, '@zażółć', false), /404/));
+  assert.equal(unicode.asked[0].url, 'https://api.tubealfred.com/v1/youtube/channel/%40za%C5%BC%C3%B3%C5%82%C4%87');
+  for (const bad of ['..', '@..', 'a/b', 'UC1?x=1', 'a#b', 'two words', '%2e%2e', 'https://www.youtube.com/watch?v=dQw4w9WgXcQ']) {
+    assert.throws(() => call('channel').run(ta, bad, false), /is not a channel|not to a channel/, bad);
+  }
+
+  const tabs = withTube(fake, () => ['videos', 'shorts', 'streams', 'playlists', 'community'].map((tab) => call('channelTab').run(ta, '@mkbhd', tab, '')));
+  assert.deepEqual(tabs[0].videos.map((one) => one.id), ['h1lJrUFRwsk']);
+  assert.deepEqual([tabs[1].shorts.map((one) => one.id), tabs[1].continuation], [['YXxz9LkpAEM'], '4qmFsgKKs']);
+  assert.deepEqual(tabs[2].streams.map((one) => one.title), ['Live Q&A']);
+  assert.deepEqual(tabs[3].playlists, [{ id: 'PLBsP89CPrMeNJ_OZTMpyDuBe2bZzL5J9p', title: 'The MKBHD Studio', videos: 14, url: 'https://www.youtube.com/playlist?list=PLBsP89CPrMeNJ_OZTMpyDuBe2bZzL5J9p' }]);
+  assert.equal(tabs[3].continuation, null);
+  assert.deepEqual(tabs[4].posts, [{ id: 'UgkxPost', text: 'New video drops tomorrow.', published: '5 days ago', likes: 32100, comments: 1820 }]);
+  withTube(fake, () => call('channelTab').run(ta, '@mkbhd', 'videos', '4qmFsgKK'));
+  assert.equal(fake.asked.at(-1).url, 'https://api.tubealfred.com/v1/youtube/channel/%40mkbhd/videos?continuation_token=4qmFsgKK');
+  assert.throws(() => call('channelTab').run(ta, '@mkbhd', 'about', ''), /tab has to be one of/);
+
+  const listed = withTube(fake, () => call('playlist').run(ta, 'https://www.youtube.com/watch?v=Q2L9wWcDdBI&list=PLBsP89CPrMeNJ_OZTMpyDuBe2bZzL5J9p', ''));
+  assert.deepEqual([listed.title, listed.owner, listed.videoCount, listed.continuation], ['The MKBHD Studio', 'Marques Brownlee', 14, '4qmFsgKKp']);
+  assert.deepEqual(listed.videos[0], {
+    id: 'Q2L9wWcDdBI', title: 'How I Built My Studio', url: 'https://www.youtube.com/watch?v=Q2L9wWcDdBI',
+    channel: { id: 'UCBJycsmduvYEL83R_U4JriQ', title: 'Marques Brownlee' }, duration: '14:21', position: 1,
+  });
+  assert.throws(() => call('playlist').run(ta, 'PL/../x', ''), /is not a playlist id/);
+  assert.throws(() => call('playlist').run(ta, 'https://www.youtube.com/watch?v=Q2L9wWcDdBI', ''), /no list= in it/);
+
+  const trending = withTube(fake, () => call('trending').run(ta, 'videos'));
+  assert.deepEqual([trending.videos[0].id, trending.videos[0].url, trending.categories], ['trendVideo1', 'https://www.youtube.com/watch?v=trendVideo1', ['Now', 'Music']]);
+  const shorts = withTube(fake, () => call('trending').run(ta, 'shorts'));
+  assert.deepEqual([shorts.shorts[0].title, shorts.shorts[0].duration], ['A workflow in 45 seconds', '0:45']);
+
+  const related = withTube(fake, () => call('related').run(ta, 'dQw4w9WgXcQ', ''));
+  assert.deepEqual([related.related[0].id, related.continuation], ['oHg5SJYRHA0', 'EoYDEgty']);
+
+  /* A link to resolve goes to TubeAlfred as a value in the query - nothing fetches it. */
+  const before = fake.asked.length;
+  const resolved = withTube(fake, () => call('resolve').run(ta, 'https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=1'));
+  assert.equal(fake.asked.length, before + 1);
+  assert.equal(fake.asked.at(-1).url, 'https://api.tubealfred.com/v1/youtube/utility/resolve?url=https%3A%2F%2Fwww.youtube.com%2Fwatch%3Fv%3DdQw4w9WgXcQ%26t%3D1');
+  assert.deepEqual(resolved, {
+    url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=1', type: 'video', video: 'dQw4w9WgXcQ',
+    canonicalUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', short: false, live: false,
+  });
+  assert.throws(() => call('resolve').run(ta, 'https://evil.example/x'), /is not a YouTube link/);
+
+  /* Usage is passed on as TubeAlfred gives it, less anything named like a credential. */
+  const usage = withTube(fake, () => call('usage').run(ta));
+  assert.deepEqual(usage, { usage: { credits_remaining: 41, plan: 'free', period: { used: 9 } }, requestsLeftThisMinute: 58, requestsPerMinute: 60 });
+  assert.ok(!JSON.stringify(usage).includes(TA_KEY));
+
+  /* Every request went to TubeAlfred's API over https, with the key as a bearer token and nothing else. */
+  for (const one of fake.asked) {
+    assert.ok(one.url.startsWith('https://api.tubealfred.com/v1/'), one.url);
+    assert.deepEqual(Object.keys(one.headers).sort(), ['accept', 'authorization']);
+  }
+});
+
+test('tubealfred sends the key only to api.tubealfred.com over https, and never says it', async () => {
+  const { call, plugin } = await tubePlugin();
+
+  /* A URL that is not exactly TubeAlfred's API over https is refused before anything is sent. */
+  const astray = [
+    'https://api.tubealfred.com:x@evil.example',
+    'https://user@api.tubealfred.com',
+    'http://api.tubealfred.com',
+    'https://api.tubealfred.com.evil.example',
+    'https://evil.example',
+    'https://api.tubealfred.com:8443',
+    'https://api.tubealfred.com/v1/../../evil',
+    'https://tubealfred.com',
+    'https://127.0.0.1',
+    'api.tubealfred.com',
+  ];
+  for (const url of astray) {
+    const fake = tubeAnswering();
+    withTube(fake, () => assert.throws(() => call('video').run(tubeConnection({ url }), 'dQw4w9WgXcQ', false), /must be https:\/\/api\.tubealfred\.com/, url));
+    assert.equal(fake.asked.length, 0, url);
+    const checked = withTube(fake, () => plugin.connectionTypes()[0].check(tubeConnection({ url })));
+    assert.equal(checked.ok, false, url);
+    assert.equal(fake.asked.length, 0, url);
+  }
+  /* The default, with or without a slash or /v1, and in capitals, is the one origin. */
+  for (const url of ['', 'https://api.tubealfred.com/', 'https://API.tubealfred.com/v1', 'https://api.tubealfred.com:443']) {
+    const fake = tubeAnswering();
+    withTube(fake, () => call('video').run(tubeConnection({ url }), 'dQw4w9WgXcQ', false));
+    assert.equal(fake.asked[0].url, 'https://api.tubealfred.com/v1/youtube/video/dQw4w9WgXcQ', url);
+  }
+
+  /* No connection, the wrong kind, no key and a key of the wrong shape - none of them repeated back. */
+  assert.throws(() => call('video').run(null, 'dQw4w9WgXcQ', false), /no TubeAlfred connection was given/);
+  assert.throws(() => call('video').run(7, 'dQw4w9WgXcQ', false), /not a TubeAlfred connection of this plugin's kind/);
+  assert.throws(() => call('video').run(tubeConnection({ secret: '' }), 'dQw4w9WgXcQ', false), /has no API key/);
+  for (const secret of ['sk-not-a-tubealfred-key', `${TA_KEY}\r\nX-Evil: 1`]) {
+    const fake = tubeAnswering();
+    withTube(fake, () => assert.throws(
+      () => call('video').run(tubeConnection({ secret }), 'dQw4w9WgXcQ', false),
+      (failed) => /does not look like a TubeAlfred API key/.test(failed.message) && !failed.message.includes('sk-not') && !failed.message.includes(TA_KEY),
+    ));
+    assert.equal(fake.asked.length, 0);
+  }
+
+  /* Were TubeAlfred to echo the key, in an answer or a refusal, it is taken out before anything is read. */
+  const echo = tubeAnswering({
+    'GET /v1/youtube/video/dQw4w9WgXcQ': () => {
+      const json = { status: 'success', data: { id: 'dQw4w9WgXcQ', title: `called with ${TA_KEY}`, description: `Bearer ${TA_KEY}` } };
+      return { status: 200, headers: {}, body: JSON.stringify(json), json };
+    },
+    'GET /v1/youtube/channel/%40mkbhd': () => {
+      const json = { message: `Invalid key ${TA_KEY}` };
+      return { status: 401, headers: {}, body: JSON.stringify(json), json };
+    },
+    'GET /v1/youtube/trending': () => ({ error: `connection refused for Bearer ${TA_KEY}` }),
+  });
+  const echoed = withTube(echo, () => call('video').run(tubeConnection(), 'dQw4w9WgXcQ', false));
+  assert.ok(!JSON.stringify(echoed).includes(TA_KEY));
+  assert.match(echoed.title, /called with \[redacted\]/);
+  for (const attempt of [() => call('channel').run(tubeConnection(), '@mkbhd', false), () => call('trending').run(tubeConnection(), 'videos')]) {
+    withTube(echo, () => assert.throws(attempt, (failed) => !failed.message.includes(TA_KEY) && /\[redacted\]/.test(failed.message)));
+  }
+});
+
+test('tubealfred says why TubeAlfred refused, in its own words and the next step', async () => {
+  const { call } = await tubePlugin();
+  const ta = tubeConnection();
+  const failing = (status, json, headers = {}) => tubeAnswering({
+    'GET /v1/youtube/video/dQw4w9WgXcQ': () => ({ status, headers, body: json === undefined ? '<html>oops</html>' : JSON.stringify(json), json }),
+  });
+  const refused = (fake) => {
+    try {
+      withTube(fake, () => call('video').run(ta, 'dQw4w9WgXcQ', false));
+    } catch (failed) {
+      return failed;
+    }
+    assert.fail('it did not refuse');
+  };
+
+  const unauthorised = refused(failing(401, { message: 'Invalid or missing API key.' }));
+  assert.match(unauthorised.message, /^TubeAlfred answered 401 - Invalid or missing API key\. - the API key is wrong, deleted or expired/);
+  assert.match(unauthorised.message, /\[GET \/v1\/youtube\/video\/dQw4w9WgXcQ\]$/);
+  assert.equal(unauthorised.status, 401);
+
+  const broke = refused(failing(402, { message: 'Insufficient credits to call this endpoint.', context: { required_credits: 20, available_credits: 4 } }));
+  assert.match(broke.message, /402 - Insufficient credits.* - the team wallet is out of credits - this call needs 20 and 4 remain; nothing was charged/);
+
+  assert.match(refused(failing(403, { message: 'This API key does not have the required ability.' })).message, /lacks the scope this needs \(youtube\.read/);
+
+  const missing = refused(failing(404, { error: 'Not Found', message: 'Video not found or unavailable.', code: 'YOUTUBE_VIDEO_NOT_FOUND', statusCode: 404, correlationId: 'req_01JYTUBEALFRED' }));
+  assert.match(missing.message, /404 - Video not found or unavailable\. \[YOUTUBE_VIDEO_NOT_FOUND\] - YouTube has nothing public there.*\(correlation id req_01JYTUBEALFRED\)/);
+
+  assert.match(refused(failing(422, { message: 'The query field is required.', errors: { query: ['Query is required.'] } })).message, /422 - The query field is required\. \(query: Query is required\.\)/);
+  assert.match(refused(failing(400, { error: 'Bad Request', message: 'Invalid pagination cursor.', code: 'VALIDATION_INVALID_CURSOR' })).message, /the continuation token is not one this call gave/);
+  assert.match(refused(failing(503, { error: 'Service Unavailable', message: 'YouTube upstream retries were exhausted.', code: 'INTERNAL_RETRY_EXHAUSTED', correlationId: 'req_9' })).message, /503 - YouTube upstream retries were exhausted\. \[INTERNAL_RETRY_EXHAUSTED\] - YouTube or TubeAlfred failed on the way - nothing was charged/);
+  assert.match(refused(failing(502, undefined)).message, /^TubeAlfred answered 502 - YouTube or TubeAlfred failed/);
+
+  /* A 429 carries its wait, for the server to honour outside the sandbox. */
+  const throttled = refused(failing(429, { message: 'Rate limit exceeded.' }, { 'Retry-After': '17' }));
+  assert.match(throttled.message, /limiting how often it is asked \(429\) and asks to wait 17 seconds/);
+  assert.deepEqual([throttled.status, throttled.retryAfter], [429, 17]);
+
+  /* A proxy that will not let the server out says which host to allow; an answer that is not JSON is called that. */
+  const blocked = tubeAnswering({ 'GET /v1/youtube/video/dQw4w9WgXcQ': () => ({ error: 'api.tubealfred.com may not be reached' }) });
+  assert.match(refused(blocked).message, /proxy rules have to allow api\.tubealfred\.com/);
+  const html = tubeAnswering({ 'GET /v1/youtube/video/dQw4w9WgXcQ': () => ({ status: 200, headers: {}, body: '<html></html>' }) });
+  assert.match(refused(html).message, /with something other than JSON/);
+});
+
+test("tubealfred's connection test reads the usage, and proves a key without billing.read for free", async () => {
+  const { plugin } = await tubePlugin();
+  const check = plugin.connectionTypes()[0].check;
+
+  const good = tubeAnswering();
+  assert.deepEqual(withTube(good, () => check(tubeConnection())), { ok: true, message: 'the key is accepted; 41 credits left' });
+  assert.deepEqual(good.asked.map((one) => one.url), ['https://api.tubealfred.com/v1/billing/usage']);
+
+  const json = (status, body) => () => ({ status, headers: {}, body: JSON.stringify(body), json: body });
+  const scoped = tubeAnswering({
+    'GET /v1/billing/usage': json(403, { message: 'This API key does not have the required ability.' }),
+    'GET /v1/youtube/search/suggestions': json(422, { message: 'The q field must be at least 2 characters.' }),
+  });
+  const said = withTube(scoped, () => check(tubeConnection()));
+  assert.equal(said.ok, true);
+  assert.match(said.message, /can read YouTube; it has no billing\.read scope/);
+  assert.equal(scoped.asked[1].url, 'https://api.tubealfred.com/v1/youtube/search/suggestions?q=a');
+
+  const neither = tubeAnswering({
+    'GET /v1/billing/usage': json(403, { message: 'no' }),
+    'GET /v1/youtube/search/suggestions': json(403, { message: 'This API key does not have the required ability.' }),
+  });
+  assert.equal(withTube(neither, () => check(tubeConnection())).ok, false);
+
+  const wrong = tubeAnswering({ 'GET /v1/billing/usage': json(401, { message: 'Invalid or missing API key.' }) });
+  const refused = withTube(wrong, () => check(tubeConnection()));
+  assert.equal(refused.ok, false);
+  assert.match(refused.message, /401/);
+  assert.equal(wrong.asked.length, 1);
+
+  assert.equal(check(tubeConnection({ fields: { language: 'not a code' } })).ok, false);
 });

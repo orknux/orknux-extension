@@ -106,6 +106,14 @@ const DRAWN = [
     title: 'Azure',
     paths: [
       'M7 18.5h10.5a4 4 0 0 0 .55-7.96A6 6 0 0 0 6.62 9.06A4.75 4.75 0 0 0 7 18.5z',
+
+    /* Nor TubeAlfred: a screen with a play mark, and a line of transcript under it. */
+    plugin: 'tubealfred',
+    title: 'TubeAlfred',
+    paths: [
+      'M4.5 3.5h15a2 2 0 0 1 2 2v9a2 2 0 0 1 -2 2h-15a2 2 0 0 1 -2 -2v-9a2 2 0 0 1 2 -2z',
+      'M10 7.25v5.5l4.5 -2.75z',
+      'M5.5 20.5h13',
     ],
   },
   {
