@@ -7285,6 +7285,120 @@ test('go: the engine plays a whole 9x9 game against itself to an end, every reco
   }
 });
 
+/** Three kos on one board: Black can take the first and third, White the second. */
+function goTripleKo(rules) {
+  return goPosition({
+    rules,
+    black: ['A8', 'B9', 'B7', 'G8', 'H9', 'H7', 'J8', 'A2', 'B3', 'B1'],
+    white: ['B8', 'C9', 'C7', 'D8', 'F8', 'G9', 'G7', 'B2', 'C3', 'C1', 'D2'],
+    toMove: 'B',
+  });
+}
+
+test('go: positional superko forbids a triple ko coming round, Japanese rules allow it, and the engine never plays it', async () => {
+  const go = await goPlugin();
+  const round = ['C8', 'H8', 'C2', 'B8', 'G8'];
+  for (const rules of ['Chinese', 'Japanese']) {
+    let record = goTripleKo(rules);
+    const start = go('board', record).board;
+    for (const point of round) {
+      const played = go('play', point, false, record);
+      assert.equal(played.played, true, `${rules} ${point}: ${played.refused}`);
+      assert.equal(played.captured.length, 1, `${rules} ${point}`);
+      record = played.sgf;
+    }
+    const closing = go('play', 'B2', false, record);
+    if (rules === 'Chinese') {
+      assert.equal(closing.played, false);
+      assert.match(closing.refused, /B2 would repeat an earlier whole-board position, which the superko rule forbids/);
+      /* Read from a record too, the repetition is refused by move. */
+      assert.throws(() => go('load_sgf', record.replace(/\)$/, `;W[${goSgfPoint('B2', 9)}])`), ''), /move 6 of the record \(White B2\) is not legal: .*superko/);
+      /* The engine, offered the capture, plays anything else. */
+      for (let i = 0; i < 4; i++) {
+        const engine = go('engine_move', 1, false, record);
+        assert.notEqual(engine.move, 'B2');
+      }
+    } else {
+      assert.equal(closing.played, true, closing.refused);
+      /* The whole board is as it started, the last-move mark aside. */
+      const stones = (board) => board.replace(/[()]/g, ' ');
+      assert.equal(stones(closing.board), stones(start));
+    }
+  }
+});
+
+test('go: a pass clears the ko, and the retake after a move elsewhere is legal under either rules', async () => {
+  const go = await goPlugin();
+  for (const rules of ['Chinese', 'Japanese']) {
+    const record = goPosition({ rules, black: ['C5', 'D6', 'D4'], white: ['D5', 'E6', 'E4', 'F5'], toMove: 'B' });
+    const taken = go('play', 'E5', false, record);
+    assert.equal(taken.ko, 'D5');
+    const passed = go('play', 'pass', false, taken.sgf);
+    assert.equal(passed.ko, null);
+    assert.equal(passed.over, false);
+    /* Black may not pass too without ending the game; it plays elsewhere, and White retakes. */
+    const elsewhere = go('play', 'J9', false, passed.sgf);
+    const back = go('play', 'D5', false, elsewhere.sgf);
+    assert.equal(back.played, true, `${rules}: ${back.refused}`);
+    assert.deepEqual(back.captured, ['E5']);
+  }
+});
+
+test('go: only a decisive RE ends a game read from SGF; ? and Void are kept and play goes on', async () => {
+  const go = await goPlugin();
+  for (const result of ['?', 'Void']) {
+    const read = go('load_sgf', `(;GM[1]SZ[9]RE[${result}];B[ee])`, '');
+    assert.equal(read.over, false, result);
+    assert.equal(read.toMove, 'white', result);
+    assert.equal(read.result, result);
+    assert.match(read.sgf, new RegExp(`RE\\[${result.replace('?', '\\?')}\\]`));
+    assert.equal(go('play', 'C3', false, read.sgf).played, true, result);
+  }
+  for (const result of ['B+R', 'W+3.5', '0', 'Draw', 'B+T']) {
+    const read = go('load_sgf', `(;GM[1]SZ[9]RE[${result}];B[ee])`, '');
+    assert.equal(read.over, true, result);
+    assert.throws(() => go('play', 'C3', false, read.sgf), /already over/, result);
+  }
+});
+
+test('go: a record read back keeps AE at its root, PL with no stones, and gives KM[] the rules\' komi', async () => {
+  const go = await goPlugin();
+  const cleared = go('load_sgf', '(;GM[1]SZ[9]AB[aa][bb][cc]AW[dd];AE[bb][dd];B[ee])', '');
+  assert.match(cleared.sgf, /AB\[aa\]\[cc\];B\[ee\]/);
+  assert.doesNotMatch(cleared.sgf, /\[bb\]|\[dd\]/);
+
+  const white = go('load_sgf', '(;GM[1]SZ[9]PL[W])', '');
+  assert.equal(white.toMove, 'white');
+  assert.match(white.sgf, /PL\[W\]/);
+  assert.equal(go('board', white.sgf).toMove, 'white');
+
+  assert.equal(go('load_sgf', '(;GM[1]SZ[9]RU[Japanese]KM[])', '').komi, 6.5);
+  assert.equal(go('load_sgf', '(;GM[1]SZ[9]RU[Chinese]KM[ ])', '').komi, 7.5);
+  assert.equal(go('load_sgf', '(;GM[1]SZ[9]KM[0])', '').komi, 0);
+});
+
+test('go: undo after a resignation takes back the resignation alone, and a number still takes moves', async () => {
+  const go = await goPlugin();
+  const game = go('new_game', 9, 'black', 'chinese', 0, null);
+  const mine = go('play', 'E5', false, game.sgf);
+  const reply = go('engine_move', 1, false, mine.sgf);
+  const resigned = go('play', 'resign', false, reply.sgf);
+  assert.equal(resigned.over, true);
+  assert.equal(resigned.result, 'W+R');
+
+  const undone = go('undo', null, resigned.sgf);
+  assert.equal(undone.undone, 0);
+  assert.equal(undone.moveNumber, 2);
+  assert.equal(undone.result, null);
+  assert.equal(undone.over, false);
+  assert.equal(undone.toMove, 'black');
+  assert.match(undone.said, /Took back the result; no move was taken back/);
+
+  const both = go('undo', 2, resigned.sgf);
+  assert.equal(both.moveNumber, 0);
+  assert.equal(both.result, null);
+});
+
 test('go: the picture is a real PNG - signature, sizes, CRCs and a zlib stream that inflates to the rows', async () => {
   const { inflateSync, crc32 } = await import('node:zlib');
   const go = await goPlugin();

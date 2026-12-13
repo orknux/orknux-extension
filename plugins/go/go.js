@@ -817,7 +817,9 @@ function parseGame(text) {
   }
   const rules = rulesOf(one(root, 'RU')) ?? 'chinese';
   const handicap = Math.max(0, Math.floor(Number(one(root, 'HA') ?? 0)) || 0);
-  const km = Number(one(root, 'KM'));
+  /* KM[] says nothing, and Number('') would read it as no komi at all. */
+  const kmText = (one(root, 'KM') ?? '').trim();
+  const km = kmText === '' ? NaN : Number(kmText);
   const komi = Number.isFinite(km) ? km : defaultKomi(rules, handicap);
   const game = {
     n,
@@ -833,6 +835,13 @@ function parseGame(text) {
   };
   let firstMoveSeen = false;
   for (const props of nodes) {
+    /* Points cleared before the first move take back what an earlier node set up there. */
+    if (props.AE !== undefined && !firstMoveSeen) {
+      const cleared = new Set(setupPoints(props.AE, n).map((pt) => pt.x + ',' + pt.y));
+      for (const colour of [BLACK, WHITE]) {
+        game.setup[colour] = game.setup[colour].filter((pt) => !cleared.has(pt.x + ',' + pt.y));
+      }
+    }
     for (const [name, colour] of [['AB', BLACK], ['AW', WHITE]]) {
       if (props[name] !== undefined) {
         if (firstMoveSeen) {
@@ -895,7 +904,8 @@ function writeSgf(game) {
     }
   }
   const setupGiven = game.setup[BLACK].length + game.setup[WHITE].length > 0;
-  if (setupGiven && game.moves.length === 0) {
+  /* With no moves, PL is the only thing saying who starts: White, on an empty board, is said too. */
+  if ((setupGiven || game.first !== BLACK) && game.moves.length === 0) {
     root += `PL[${SGF_COLOUR[game.first]}]`;
   }
   let moves = '';
@@ -976,6 +986,16 @@ function replay(game) {
     toMove = 3 - m.c;
   });
   return { board: b, toMove, history, passes, lastMove, superko };
+}
+
+/**
+ * Whether the record's result decides the game, by the SGF spec: a win
+ * (B+..., W+...) or a draw (0, Draw). `?` (unknown) and `Void` (no result)
+ * are kept and written back, but leave the game going.
+ */
+function isDecided(game) {
+  const result = game.result === null ? '' : game.result.trim();
+  return /^[BW]\+/i.test(result) || /^(0|draw)$/i.test(result);
 }
 
 /** Which colour, if any, the engine plays in this game, by the names on the record. */
@@ -2034,7 +2054,7 @@ function describe(game, state, extra) {
   const engine = engineColour(game);
   const person = engine === 0 ? 0 : 3 - engine;
   const last = state.lastMove;
-  const over = game.result !== null || state.passes >= 2;
+  const over = isDecided(game) || state.passes >= 2;
   const sgf = writeSgf(game);
   const answer = {
     sgf,
@@ -2064,7 +2084,7 @@ function describe(game, state, extra) {
 
 /** What comes next, said for the agent: whose turn, and what to call. */
 function nextStep(game, state) {
-  if (game.result !== null) return `The game is over: ${game.result}.`;
+  if (isDecided(game)) return `The game is over: ${game.result}.`;
   if (state.passes >= 2) return 'Both sides passed: the game is over - count it with go_score.';
   const engine = engineColour(game);
   const side = CAPITALS[state.toMove];
@@ -2212,7 +2232,8 @@ the position yourself, not to show it.
 
 If they ask to undo, \`go_undo\` with \`{}\` takes back their last move and the
 engine's reply to it, so it is their turn again. \`{"moves": 1}\` takes back
-exactly one move.
+exactly one move. After a resignation \`{}\` takes back the resignation alone,
+and play goes on from where it stopped.
 
 ## Pass, resign and the end
 
@@ -2411,9 +2432,9 @@ export default class Go extends OrknuxPlugin {
         run(move, withPicture, given) {
           const game = gameFrom(given);
           const state = replay(game);
-          if (game.result !== null || state.passes >= 2) {
+          if (isDecided(game) || state.passes >= 2) {
             throw new Error(
-              `the game is already over${game.result !== null ? ' (' + game.result + ')' : ' - both sides passed'}: count it with go_score, or go_undo to take moves back and play on`,
+              `the game is already over${isDecided(game) ? ' (' + game.result + ')' : ' - both sides passed'}: count it with go_score, or go_undo to take moves back and play on`,
             );
           }
           const engine = engineColour(game);
@@ -2461,9 +2482,9 @@ export default class Go extends OrknuxPlugin {
           const started = Date.now();
           const game = gameFrom(given);
           const state = replay(game);
-          if (game.result !== null || state.passes >= 2) {
+          if (isDecided(game) || state.passes >= 2) {
             throw new Error(
-              `the game is already over${game.result !== null ? ' (' + game.result + ')' : ' - both sides passed'}: count it with go_score`,
+              `the game is already over${isDecided(game) ? ' (' + game.result + ')' : ' - both sides passed'}: count it with go_score`,
             );
           }
           const engine = engineColour(game);
@@ -2564,7 +2585,7 @@ export default class Go extends OrknuxPlugin {
             seenOwn = seen.own;
             guessed = true;
           }
-          const ended = state.passes >= 2 || (game.result !== null && !/\+R$/.test(game.result));
+          const ended = state.passes >= 2 || (isDecided(game) && !/\+R$/.test(game.result));
           const counted = count(b, dead, game.komi, game.rules, ended ? undefined : seenOwn);
           const deadNames = [];
           const seenGroups = new Set();
@@ -2617,7 +2638,8 @@ export default class Go extends OrknuxPlugin {
         name: 'undo',
         description:
           "Takes moves back. Left without a number, takes back the person's last move and the engine's reply, so it " +
-          'is their turn again. A result (a resignation or a count) is taken back with them.',
+          'is their turn again - or, after a resignation, the resignation alone. A result (a resignation or a count) ' +
+          'is taken back with any moves.',
         params: [
           { name: 'moves', type: 'number', required: false, description: 'Exactly how many moves to take back.' },
           GAME_PARAM,
@@ -2627,14 +2649,21 @@ export default class Go extends OrknuxPlugin {
           const game = gameFrom(given);
           const engine = engineColour(game);
           const hadResult = game.result !== null;
+          /*
+           * A game ended by a resignation, not by passing: the default takes
+           * back the resignation alone, so play goes on from where it stopped.
+           * A number still takes back that many moves with it.
+           */
+          const resignedOnly = isDecided(game) && replay(game).passes < 2;
           game.result = null;
           const asked = Number(moves);
+          const counted = moves !== null && moves !== undefined && moves !== '' && Number.isFinite(asked);
           let removed = 0;
-          if (moves !== null && moves !== undefined && moves !== '' && Number.isFinite(asked)) {
+          if (counted) {
             const k = Math.max(0, Math.floor(asked));
             removed = Math.min(k, game.moves.length);
             game.moves.length -= removed;
-          } else {
+          } else if (!resignedOnly) {
             const person = engine === 0 ? 0 : 3 - engine;
             while (game.moves.length > 0) {
               const m = game.moves.pop();
@@ -2648,7 +2677,10 @@ export default class Go extends OrknuxPlugin {
           const state = replay(game);
           const answer = describe(game, state, {
             undone: removed,
-            said: `Took back ${removed} move${removed === 1 ? '' : 's'}${hadResult ? ' and the result' : ''}. ${nextStep(game, state)}`,
+            said:
+              (removed === 0
+                ? 'Took back the result; no move was taken back.'
+                : `Took back ${removed} move${removed === 1 ? '' : 's'}${hadResult ? ' and the result' : ''}.`) + ` ${nextStep(game, state)}`,
           });
           picture(answer, state.board, state.lastMove === null ? 0 : state.lastMove.p, themeOf(settingsOf(this)), undefined, undefined, game.moves.length);
           return answer;
