@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
 import { inflateRawSync } from 'node:zlib';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readFileSync, readdirSync } from 'node:fs';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 
@@ -6353,6 +6353,7 @@ test('the sweeps below are sweeping something', () => {
     'rancher',
     'slack',
     'teams',
+    'wikipedia',
   ]);
 });
 
@@ -7536,4 +7537,437 @@ test("slack's transcript decorator draws members and channels by name beside the
   assert.equal(drawn[2], null);
   // Each channel asked once, and a word in capitals never.
   assert.deepEqual(asked.sort(), ['conversations.info C0AB12CD3', 'conversations.info C0ZZ99ZZ9', 'conversations.info G0XY12AB3']);
+});
+
+test('the wikipedia plugin declares what the server would accept', async () => {
+  const inspected = await inspect(shipped('wikipedia'));
+
+  assert.equal(inspected.id, 'wikipedia');
+  assert.deepEqual(validate(inspected), []);
+
+  /* A connection kind of its own saying which wiki, with a test that asks the wiki what it is - and no plugin settings. */
+  assert.equal(inspected.connectionTypes.length, 1);
+  const [kind] = inspected.connectionTypes;
+  assert.equal(kind.name, 'wikipedia');
+  assert.equal(kind.checks, true);
+  assert.equal(kind.defaultUrl, 'https://wikipedia.org');
+  assert.deepEqual(kind.fields.map((one) => one.name), ['language', 'project', 'contact']);
+  assert.ok(kind.guide.length <= 4000, `the guide is ${kind.guide.length} characters`);
+  assert.deepEqual(inspected.parameters, []);
+  assert.deepEqual(inspected.permissions, []);
+  assert.deepEqual(inspected.capabilities, ['NETWORK_REQUEST']);
+  const surface = ['search', 'summary', 'sections', 'read', 'links', 'categories', 'languages', 'random', 'featured'];
+  assert.deepEqual(inspected.functions.map((declared) => declared.name), surface);
+  assert.deepEqual(inspected.tools.map((declared) => declared.name), surface);
+  /* Read-only, and nothing named as though it were not. */
+  for (const declared of inspected.functions) {
+    assert.doesNotMatch(declared.name, /edit|create|update|delete|write|post|save/i);
+    assert.deepEqual([declared.params[0].name, declared.params[0].type], ['wikipedia', 'connection'], `${declared.name} takes the wiki first`);
+    const last = declared.params[declared.params.length - 1];
+    if (declared.name !== 'featured' || last.name === 'language') {
+      assert.equal(last.name, 'language', `${declared.name} takes the language last`);
+      assert.equal(last.required, false);
+    }
+  }
+  assert.deepEqual(inspected.skills.map((one) => one.id), ['wikipedia-research']);
+});
+
+/**
+ * A wiki answering as the action API and the REST feed do, keyed by what each
+ * request asks, and remembering every request with its headers.
+ */
+function wikipediaAnswering(answer) {
+  const asked = [];
+  const get = (url, headers) => {
+    const query = {};
+    const [, search = ''] = url.split('?');
+    for (const pair of search.split('&').filter(Boolean)) {
+      const [key, value = ''] = pair.split('=');
+      query[key] = decodeURIComponent(value);
+    }
+    asked.push({ url, headers, query });
+    const answered = answer({ url, query, host: url.replace(/^https:\/\/([^/]+)\/.*$/, '$1') });
+    if (answered.status !== undefined || typeof answered.error === 'string') return answered;
+    return { status: 200, headers: {}, body: JSON.stringify(answered), json: answered };
+  };
+  return { asked, get };
+}
+
+const wikipediaManifest = JSON.parse(readFileSync(fileURLToPath(new URL('../../plugins/wikipedia/plugin.json', import.meta.url)), 'utf8'));
+
+/** A Wikipedia connection as the server hands one of the plugin's own kind across. */
+const wikipediaConnection = (fields, url = 'https://wikipedia.org') => ({ id: 4, type: 'HTTP', pluginType: 'wikipedia/wikipedia', url, authType: 'NONE', headers: {}, fields });
+
+const ADA = `Augusta Ada King, Countess of Lovelace, was an English mathematician.
+
+== Biography ==
+Lead into the biography.
+
+=== Childhood ===
+She was born in London.
+
+=== Death ===
+She died in 1852. ${'Her illness was long. '.repeat(30)}
+
+== Work ==
+The analytical engine.`;
+
+test('wikipedia searches, reads a section and follows redirects, saying who is asking', async () => {
+  const url = new URL(`../../plugins/wikipedia/wikipedia.js`, import.meta.url);
+  const { default: Wikipedia } = await import(url.href);
+  const functions = Object.create(Wikipedia.prototype).functions();
+  const en = wikipediaConnection({ contact: 'ops@example.org\r\nX-Evil: 1' });
+  const call = (name) => ({ run: (...args) => functions.find((one) => one.name === name).run(en, ...args) });
+
+  const fake = wikipediaAnswering(({ query, host }) => {
+    if (query.list === 'search') {
+      if (query.srsearch === 'ada lovelac') return { query: { searchinfo: { totalhits: 0, suggestion: 'ada lovelace' }, search: [] } };
+      return {
+        query: {
+          searchinfo: { totalhits: 1234 },
+          search: [{ title: 'Ada Lovelace', snippet: '<span class="searchmatch">Ada</span> &quot;the&quot; Countess', wordcount: 9000 }],
+        },
+      };
+    }
+    if (query.titles === 'Lady Lovelace' && query.prop.startsWith('extracts|description')) {
+      return {
+        query: {
+          redirects: [{ from: 'Lady Lovelace', to: 'Ada Lovelace' }],
+          pages: [{ title: 'Ada Lovelace', extract: 'An English mathematician.\n\n\n', description: 'English mathematician (1815-1852)', fullurl: `https://${host}/wiki/Ada_Lovelace` }],
+        },
+      };
+    }
+    if (query.prop === 'extracts|info') {
+      return { query: { pages: [{ title: 'Ada Lovelace', extract: ADA, fullurl: `https://${host}/wiki/Ada_Lovelace` }] } };
+    }
+    throw new Error(`unexpected ${JSON.stringify(query)}`);
+  });
+
+  const front = globalThis.orknux.http.get;
+  let searched;
+  let summary;
+  let outline;
+  let death;
+  let more;
+  let linked;
+  try {
+    globalThis.orknux.http.get = fake.get;
+    searched = call('search').run('ada lovelac', 10, '');
+    summary = call('summary').run('Lady Lovelace', '');
+    outline = call('sections').run('Ada Lovelace', '');
+    death = call('read').run('Ada Lovelace', 'death', 300, 0, '');
+    more = call('read').run('Ada Lovelace', 'death', 6000, death.nextOffset, '');
+    /* A link decides its language and its section. */
+    linked = call('read').run('https://de.wikipedia.org/wiki/Ada_Lovelace#Childhood', '', 6000, 0, '');
+  } finally {
+    globalThis.orknux.http.get = front;
+  }
+
+  /* A misspelling answered nothing and a suggestion, and the suggestion was what got searched. */
+  assert.equal(fake.asked[0].query.srsearch, 'ada lovelac');
+  assert.equal(fake.asked[1].query.srsearch, 'ada lovelace');
+  assert.deepEqual(searched, {
+    query: 'ada lovelace',
+    language: 'en',
+    totalHits: 1234,
+    results: [{ title: 'Ada Lovelace', snippet: 'Ada "the" Countess', words: 9000, url: 'https://en.wikipedia.org/wiki/Ada_Lovelace' }],
+    searchedInsteadOf: 'ada lovelac',
+  });
+
+  /* Every request is polite: JSON v2, maxlag, and a User-Agent naming the plugin and the contact, on one line. */
+  for (const one of fake.asked) {
+    assert.equal(one.query.format, 'json');
+    assert.equal(one.query.formatversion, '2');
+    assert.equal(one.query.maxlag, '5');
+    assert.match(one.headers['user-agent'], /^Orknux-Wikipedia-plugin\/\d+\.\d+\.\d+ \(https:\/\/github\.com\/[^;]+; ops@example\.org {2}X-Evil: 1\)$/);
+    assert.doesNotMatch(one.headers['user-agent'], /[\r\n]/);
+    /* The version it names is the one released, or a Wikimedia log points at the wrong release. */
+    assert.ok(one.headers['user-agent'].startsWith(`Orknux-Wikipedia-plugin/${wikipediaManifest.version} `));
+    assert.equal(one.headers['api-user-agent'], one.headers['user-agent']);
+  }
+
+  assert.deepEqual(summary, {
+    title: 'Ada Lovelace',
+    description: 'English mathematician (1815-1852)',
+    extract: 'An English mathematician.',
+    url: 'https://en.wikipedia.org/wiki/Ada_Lovelace',
+    language: 'en',
+    disambiguation: false,
+    redirectedFrom: 'Lady Lovelace',
+  });
+  assert.equal(fake.asked[2].query.redirects, '1');
+
+  assert.deepEqual(outline.sections.map((one) => [one.number, one.level, one.heading]), [
+    [0, 0, '(lead)'],
+    [1, 1, 'Biography'],
+    [2, 2, 'Childhood'],
+    [3, 2, 'Death'],
+    [4, 1, 'Work'],
+  ]);
+  /* A chapter holds its subsections; the lead holds only itself. */
+  assert.ok(outline.sections[1].characters > outline.sections[2].characters + outline.sections[3].characters);
+  assert.equal(outline.sections[0].characters, 'Augusta Ada King, Countess of Lovelace, was an English mathematician.'.length);
+
+  /* One section, in windows that end on a sentence, and the next window starts where the last one stopped. */
+  assert.equal(death.section, 'Death');
+  assert.match(death.text, /^=== Death ===\nShe died in 1852\./);
+  assert.ok(death.text.length <= 300);
+  assert.match(death.text, /\.$/);
+  assert.equal(typeof death.nextOffset, 'number');
+  assert.equal(more.offset, death.nextOffset);
+  assert.equal(more.nextOffset, null);
+  assert.doesNotMatch(more.text, /Work|analytical/);
+
+  assert.equal(linked.language, 'de');
+  assert.equal(linked.section, 'Childhood');
+  assert.equal(linked.text, '=== Childhood ===\nShe was born in London.');
+  assert.match(fake.asked[fake.asked.length - 1].url, /^https:\/\/de\.wikipedia\.org\/w\/api\.php\?/);
+  assert.equal(fake.asked[fake.asked.length - 1].query.titles, 'Ada Lovelace');
+
+  /* A section that is not there names the ones that are. */
+  try {
+    globalThis.orknux.http.get = fake.get;
+    assert.throws(() => call('read').run('Ada Lovelace', 'Legacy', 6000, 0, ''), /"Ada Lovelace" has no section "Legacy" - it has 0 \(lead\); 1 Biography; 2 Childhood; 3 Death; 4 Work/);
+  } finally {
+    globalThis.orknux.http.get = front;
+  }
+});
+
+test('wikipedia says when a page is missing, busy or limiting, and what a disambiguation page offers', async () => {
+  const url = new URL(`../../plugins/wikipedia/wikipedia.js`, import.meta.url);
+  const { default: Wikipedia } = await import(url.href);
+  const functions = Object.create(Wikipedia.prototype).functions();
+  const pl = wikipediaConnection({ language: 'PL' });
+  const call = (name) => ({ run: (...args) => functions.find((one) => one.name === name).run(pl, ...args) });
+  const front = globalThis.orknux.http.get;
+
+  let fake = wikipediaAnswering(({ query }) => {
+    if (query.list === 'search') return { query: { search: [{ title: 'Ada Lovelace' }, { title: 'Ada (programming language)' }] } };
+    if (query.prop === 'extracts|links') {
+      return { query: { pages: [{ title: 'Merkury', extract: 'Merkury może oznaczać:\n\n\nMerkury (planeta)\nRtęć, pierwiastek', links: [{ title: 'Lista rzymskich bogów' }, { title: 'Merkury (planeta)' }, { title: 'Rtęć' }] }] } };
+    }
+    if (query.titles === 'Merkury') {
+      return { query: { pages: [{ title: 'Merkury', extract: 'Merkury may refer to:', pageprops: { disambiguation: '' }, fullurl: 'https://pl.wikipedia.org/wiki/Merkury' }] } };
+    }
+    return { query: { pages: [{ title: query.titles, missing: true }] } };
+  });
+  let mercury;
+  try {
+    globalThis.orknux.http.get = fake.get;
+    /* A missing title searches once, and names what does exist. */
+    assert.throws(() => call('summary').run('Ada Lovlace', ''), /pl\.wikipedia\.org has no article titled "Ada Lovlace" - the nearest titles are "Ada Lovelace", "Ada \(programming language\)"/);
+    mercury = call('summary').run('Merkury', '');
+  } finally {
+    globalThis.orknux.http.get = front;
+  }
+  /* The setting's language, lowercased, is where it asked. */
+  assert.ok(fake.asked.every((one) => one.url.startsWith('https://pl.wikipedia.org/w/api.php?')));
+  assert.equal(mercury.disambiguation, true);
+  /* The whole list, one meaning a line, and the articles carrying the name before everything else it links to. */
+  assert.equal(mercury.extract, 'Merkury może oznaczać:\n\nMerkury (planeta)\nRtęć, pierwiastek');
+  assert.deepEqual(mercury.candidates, ['Merkury (planeta)']);
+
+  try {
+    /* Replicas behind: refused in words, never asked again. */
+    fake = wikipediaAnswering(() => ({ error: { code: 'maxlag', info: 'Waiting for a database server: 7 seconds lagged.', lag: 7 } }));
+    globalThis.orknux.http.get = fake.get;
+    assert.throws(() => call('search').run('x', 10, ''), /pl\.wikipedia\.org is asking clients to wait while its database replicas catch up \(7 seconds behind\)/);
+    assert.equal(fake.asked.length, 1);
+
+    /* A 429 carries its Retry-After, which the server waits out itself. */
+    globalThis.orknux.http.get = () => ({ status: 429, headers: { 'Retry-After': '30' }, body: '' });
+    assert.throws(() => call('search').run('x', 10, ''), /limiting how often it is asked \(429\) - try again in 30 seconds/);
+
+    /* A proxy that does not let the server out says which host to allow. */
+    globalThis.orknux.http.get = () => ({ error: 'that address may not be reached: no proxy rule allows it' });
+    assert.throws(() => call('search').run('x', 10, 'de'), /could not reach de\.wikipedia\.org: .* - the installation's proxy rules have to allow de\.wikipedia\.org/);
+
+    /* A language or a project that would be anything but a host name is refused before anything is asked. */
+    globalThis.orknux.http.get = () => assert.fail('nothing should have been asked');
+    assert.throws(() => call('search').run('x', 10, 'en.evil.com/'), /is not a language edition/);
+    assert.throws(() => call('summary').run('', ''), /no article title was given/);
+    assert.throws(() => call('featured').run('12/11/2026', ''), /is not a date - write it as YYYY-MM-DD/);
+  } finally {
+    globalThis.orknux.http.get = front;
+  }
+});
+
+test('wikipedia finds another language, a project, and the front page', async () => {
+  const url = new URL(`../../plugins/wikipedia/wikipedia.js`, import.meta.url);
+  const { default: Wikipedia } = await import(url.href);
+  const functions = Object.create(Wikipedia.prototype).functions();
+  const withSettings = (fields, url) => (name) => ({
+    run: (...args) => functions.find((one) => one.name === name).run(wikipediaConnection(fields, url), ...args),
+  });
+  const front = globalThis.orknux.http.get;
+
+  const fake = wikipediaAnswering(({ url: where, query }) => {
+    if (where.startsWith('https://en.wikipedia.org/api/rest_v1/feed/featured/2026/12/11')) {
+      return {
+        tfa: { title: 'Robert_de_Chesney', titles: { normalized: 'Robert de Chesney' }, description: '12th-century bishop', extract: 'A bishop.', content_urls: { desktop: { page: 'https://en.wikipedia.org/wiki/Robert_de_Chesney' } } },
+        mostread: { articles: [{ title: 'Eamonn_Holmes', titles: { normalized: 'Eamonn Holmes' }, views: 490657, description: 'Presenter' }] },
+        news: [{ story: '<b>Something</b> happened &amp; was <a href="./X">reported</a>.', links: [{ titles: { normalized: 'X' } }] }],
+        onthisday: [{ year: 2024, text: 'An event.', pages: [{ titles: { normalized: 'Event' } }] }],
+        image: { title: 'File:Train.jpg', description: { text: 'A <i>train</i>.' }, file_page: 'https://commons.wikimedia.org/wiki/File:Train.jpg' },
+      };
+    }
+    if (where.includes('/api/rest_v1/feed/featured/')) return { status: 404, headers: {}, body: '{}' };
+    if (query.prop === 'langlinks') {
+      return {
+        query: {
+          pages: [{
+            title: 'Rybnik',
+            langlinks: [
+              { lang: 'gsw', url: 'https://als.wikipedia.org/wiki/Rybnik', langname: 'Alemannic', autonym: 'Alemannisch', title: 'Rybnik' },
+              { lang: 'pl', url: 'https://pl.wikipedia.org/wiki/Rybnik', langname: 'Polish', autonym: 'polski', title: 'Rybnik' },
+            ],
+          }],
+        },
+      };
+    }
+    if (query.prop === 'categories') return { query: { pages: [{ title: 'Rybnik', categories: [{ title: 'Category:Cities in Silesia' }] }] } };
+    if (query.generator === 'random') return { query: { pages: [{ title: 'Crete', extract: 'An island.', description: 'Greek island' }] } };
+    if (query.prop === 'links') return { continue: { plcontinue: 'x' }, query: { pages: [{ title: 'Rybnik', links: [{ title: 'Poland' }] }] } };
+    throw new Error(`unexpected ${where}`);
+  });
+
+  let polish;
+  let alemannic;
+  let categories;
+  let random;
+  let links;
+  let featured;
+  try {
+    globalThis.orknux.http.get = fake.get;
+    const call = withSettings({});
+    polish = call('languages').run('Rybnik', 'Polish', '');
+    alemannic = call('languages').run('Rybnik', 'gsw', '');
+    assert.throws(() => call('languages').run('Rybnik', 'xh', ''), /links to no article in xh - it has 2 other editions/);
+    categories = call('categories').run('Rybnik', '');
+    links = call('links').run('Rybnik', 9999, '');
+    featured = call('featured').run('2026-12-11', '');
+    assert.throws(() => call('featured').run('2026-12-11', 'xx'), /xx\.wikipedia\.org publishes no featured content for 2026-12-11/);
+    /* A project of its own, and one that is already a host. */
+    random = withSettings({ project: 'wiktionary.org', language: 'fr' })('random').run(99, '');
+    withSettings({ project: 'commons.wikimedia.org' })('random').run(1, 'de');
+  } finally {
+    globalThis.orknux.http.get = front;
+  }
+
+  assert.deepEqual(polish.languages, [{ language: 'pl', name: 'Polish', autonym: 'polski', title: 'Rybnik', url: 'https://pl.wikipedia.org/wiki/Rybnik' }]);
+  /* The edition a call takes is the one in the address, not Wikipedia's language code. */
+  assert.equal(alemannic.languages[0].language, 'als');
+  assert.deepEqual(categories.categories, ['Cities in Silesia']);
+  assert.deepEqual(links, { title: 'Rybnik', language: 'en', links: ['Poland'], more: true });
+  assert.ok(fake.asked.some((one) => one.query.pllimit === '500'));
+
+  assert.deepEqual(featured, {
+    date: '2026-12-11',
+    language: 'en',
+    featuredArticle: { title: 'Robert de Chesney', description: '12th-century bishop', url: 'https://en.wikipedia.org/wiki/Robert_de_Chesney', extract: 'A bishop.' },
+    mostRead: [{ title: 'Eamonn Holmes', description: 'Presenter', url: 'https://en.wikipedia.org/wiki/Eamonn_Holmes', views: 490657 }],
+    news: [{ story: 'Something happened & was reported.', articles: ['X'] }],
+    onThisDay: [{ year: 2024, text: 'An event.', articles: ['Event'] }],
+    picture: { title: 'File:Train.jpg', description: 'A train.', url: 'https://commons.wikimedia.org/wiki/File:Train.jpg' },
+  });
+
+  assert.deepEqual(random, { language: 'fr', articles: [{ title: 'Crete', description: 'Greek island', extract: 'An island.', url: 'https://fr.wiktionary.org/wiki/Crete' }] });
+  const randomAsked = fake.asked.filter((one) => one.query.generator === 'random');
+  assert.equal(randomAsked[0].query.grnlimit, '10');
+  assert.match(randomAsked[1].url, /^https:\/\/commons\.wikimedia\.org\/w\/api\.php\?/);
+});
+
+test("wikipedia reads a link only from the project it is on, and takes an address's language as the connection's own", async () => {
+  const url = new URL(`../../plugins/wikipedia/wikipedia.js`, import.meta.url);
+  const { default: Wikipedia } = await import(url.href);
+  const functions = Object.create(Wikipedia.prototype).functions();
+  const summary = functions.find((one) => one.name === 'summary');
+  const search = functions.find((one) => one.name === 'search');
+  const fake = wikipediaAnswering(({ query, host }) => {
+    if (query.list === 'search') return { query: { searchinfo: { totalhits: 0 }, search: [] } };
+    return { query: { pages: [{ title: query.titles, extract: 'Text.', fullurl: `https://${host}/wiki/${query.titles}` }] } };
+  });
+  const front = globalThis.orknux.http.get;
+  let polish;
+  let mobile;
+  let wiktionary;
+  let commons;
+  try {
+    globalThis.orknux.http.get = fake.get;
+    const wikipedia = wikipediaConnection({});
+    /* A link to another project under the same title is a different page, so it is refused rather than read from Wikipedia. */
+    assert.throws(() => summary.run(wikipedia, 'https://en.wiktionary.org/wiki/cat', ''), /that link is to en\.wiktionary\.org, on wiktionary\.org, and this connection reads wikipedia\.org/);
+    assert.throws(() => summary.run(wikipedia, 'https://commons.wikimedia.org/wiki/File:Train.jpg', ''), /on commons\.wikimedia\.org, and this connection reads wikipedia\.org/);
+    assert.equal(fake.asked.length, 0, 'nothing was asked');
+    mobile = summary.run(wikipedia, 'https://pl.m.wikipedia.org/wiki/Rybnik', '');
+    wiktionary = summary.run(wikipediaConnection({ project: 'wiktionary.org' }), 'https://pl.wiktionary.org/wiki/kot', '');
+    commons = summary.run(wikipediaConnection({ project: 'commons.wikimedia.org' }), 'https://commons.wikimedia.org/wiki/File:Train.jpg', '');
+
+    /* An address typed with its language and no Language field: that language, and a call may still ask another. */
+    const typed = wikipediaConnection({}, 'https://pl.wikipedia.org');
+    polish = summary.run(typed, 'Rybnik', '');
+    search.run(typed, 'x', 10, 'de');
+  } finally {
+    globalThis.orknux.http.get = front;
+  }
+  const hosts = fake.asked.map((one) => one.url.replace(/^https:\/\/([^/]+)\/.*$/, '$1'));
+  assert.deepEqual(hosts, ['pl.wikipedia.org', 'pl.wiktionary.org', 'commons.wikimedia.org', 'pl.wikipedia.org', 'de.wikipedia.org']);
+  assert.equal(mobile.language, 'pl');
+  assert.equal(wiktionary.language, 'pl');
+  assert.equal(commons.title, 'File:Train.jpg');
+  assert.equal(polish.language, 'pl');
+});
+
+test('wikipedia asks the wiki its connection names, and a connection test says which wiki that is', async () => {
+  const url = new URL(`../../plugins/wikipedia/wikipedia.js`, import.meta.url);
+  const { default: Wikipedia } = await import(url.href);
+  const plugin = Object.create(Wikipedia.prototype);
+  const search = plugin.functions().find((one) => one.name === 'search');
+  const [kind] = plugin.connectionTypes();
+
+  /* Nothing, or a connection that is not this kind, is refused before anything is asked. */
+  assert.throws(() => search.run(null, 'x', 10, ''), /no Wikipedia connection was given/);
+  assert.throws(() => search.run(4, 'x', 10, ''), /not a Wikipedia connection of this plugin's kind/);
+  assert.throws(() => search.run({ id: 4, type: 'HTTP' }, 'x', 10, ''), /not a Wikipedia connection of this plugin's kind/);
+
+  const fake = wikipediaAnswering(({ query, host }) => {
+    if (query.meta === 'siteinfo') {
+      if (host === 'xx.wikipedia.org') return { status: 200, headers: {}, body: '<!doctype html>' };
+      return { query: { general: { sitename: 'Wikipedia', lang: host.split('.')[0], generator: 'MediaWiki 1.46.0-wmf.5' } } };
+    }
+    return { query: { searchinfo: { totalhits: 0 }, search: [] } };
+  });
+  const front = globalThis.orknux.http.get;
+  let checked;
+  let unchecked;
+  try {
+    globalThis.orknux.http.get = fake.get;
+    /* Two connections, two editions; and one call asking a third for itself. */
+    search.run(wikipediaConnection({ language: 'en' }), 'x', 10, '');
+    search.run(wikipediaConnection({ language: 'pl' }), 'x', 10, '');
+    search.run(wikipediaConnection({ language: 'pl' }), 'x', 10, 'de');
+    /* No fields at all is English Wikipedia; an address typed with its language is that language. */
+    search.run(wikipediaConnection(undefined), 'x', 10, '');
+    search.run(wikipediaConnection({}, 'https://de.wikipedia.org/'), 'x', 10, '');
+    /* With a language field beside it, only the project part of the address counts. */
+    search.run(wikipediaConnection({ language: 'fr' }, 'https://de.wiktionary.org'), 'x', 10, '');
+    checked = kind.check(wikipediaConnection({ language: 'pl', contact: 'https://orknux.example.com' }));
+    unchecked = kind.check(wikipediaConnection({ language: 'xx' }));
+  } finally {
+    globalThis.orknux.http.get = front;
+  }
+
+  assert.deepEqual(fake.asked.slice(0, 6).map((one) => one.url.replace(/\/w\/api\.php\?.*$/, '')), [
+    'https://en.wikipedia.org',
+    'https://pl.wikipedia.org',
+    'https://de.wikipedia.org',
+    'https://en.wikipedia.org',
+    'https://de.wikipedia.org',
+    'https://fr.wiktionary.org',
+  ]);
+  assert.deepEqual(checked, { ok: true, message: 'Wikipedia (pl) at pl.wikipedia.org - MediaWiki 1.46.0-wmf.5' });
+  assert.match(fake.asked[6].headers['user-agent'], /; https:\/\/orknux\.example\.com\)$/);
+  /* Without a contact, the User-Agent names only the plugin and where it lives. */
+  assert.match(fake.asked[0].headers['user-agent'], /^Orknux-Wikipedia-plugin\/[\d.]+ \(https:\/\/github\.com\/[^;]+\)$/);
+  assert.deepEqual(unchecked, { ok: false, message: 'xx.wikipedia.org answered with something other than JSON - is xx.wikipedia.org a MediaWiki wiki?' });
 });

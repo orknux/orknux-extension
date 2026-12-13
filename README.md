@@ -120,6 +120,16 @@ the connection's own ARM host and nowhere else.
 
     https://raw.githubusercontent.com/michjak-szymanski/orknux-extension/main/plugins/azure/azure.js
 
+**[wikipedia](plugins/wikipedia/wikipedia.js)** searches Wikipedia - or any
+Wikimedia project, in any language edition - and reads what an agent needs
+from it: an article's summary, its outline, one section in windows, its links
+and categories, the same article in another language, and the day's front
+page. Read-only; a connection per language edition says which wiki, and
+needs no key. The proxy rules have to allow
+`*.wikipedia.org` and `*.wikimedia.org`.
+
+    https://raw.githubusercontent.com/michjak-szymanski/orknux-extension/main/plugins/wikipedia/wikipedia.js
+
 Each folder holds the plugin, its `plugin.json` marketplace manifest, the
 `README.md` that manifest names and the two icons — one file each, as the
 server loads them.
