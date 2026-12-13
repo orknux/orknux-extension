@@ -4690,6 +4690,523 @@ test("rancher never hands back a Secret's values, nor an environment variable's"
   assert.deepEqual([deployment.desired, deployment.ready, deployment.strategy], [3, 2, 'RollingUpdate']);
 });
 
+test('the azure plugin declares what the server would accept', async () => {
+  const inspected = await inspect(shipped('azure'));
+
+  assert.equal(inspected.id, 'azure');
+  assert.deepEqual(validate(inspected), []);
+
+  /* A connection kind of its own: ARM's address by default, the principal's ids as fields, and a check. */
+  assert.equal(inspected.connectionTypes.length, 1);
+  const [kind] = inspected.connectionTypes;
+  assert.deepEqual([kind.name, kind.label, kind.defaultUrl, kind.checks], ['azure', 'Azure', 'https://management.azure.com', true]);
+  assert.deepEqual(kind.fields.map((field) => field.name), ['tenantId', 'clientId', 'subscriptionId', 'allowChanges', 'authorityHost']);
+  assert.ok(kind.guide.length <= 4000, `the guide is ${kind.guide.length} characters`);
+  assert.match(kind.guide, /az ad sp create-for-rbac --name orknux-reader --role Reader --scopes \/subscriptions\/<subscription-id>/);
+
+  assert.deepEqual(inspected.parameters, []);
+  assert.deepEqual(inspected.permissions, []);
+  assert.deepEqual(inspected.capabilities, ['NETWORK_REQUEST']);
+
+  const reads = [
+    'listSubscriptions', 'listResourceGroups', 'listResources', 'getResource', 'listVirtualMachines',
+    'getVirtualMachineStatus', 'listWebApps', 'listStorageAccounts', 'getMetrics', 'getActivityLog',
+    'queryResourceGraph', 'queryCosts',
+  ];
+  const changes = [
+    'startVirtualMachine', 'stopVirtualMachine', 'restartVirtualMachine', 'deallocateVirtualMachine',
+    'restartWebApp', 'createResourceGroup', 'deleteResourceGroup', 'setTags', 'armRequest',
+  ];
+  assert.deepEqual(inspected.functions.map((declared) => declared.name), [...reads, ...changes]);
+  /* Each a tool of its own, so each is granted to an agent on its own. */
+  assert.deepEqual(inspected.tools.map((declared) => declared.name), [...reads, ...changes]);
+  for (const declared of inspected.functions) {
+    assert.deepEqual([declared.params[0].name, declared.params[0].type], ['azure', 'connection'], `${declared.name} takes Azure first`);
+    /* The changes say so in the words a model reads before calling; the reads say they only read. */
+    if (changes.includes(declared.name)) {
+      assert.match(declared.description, /a (destructive )?change, which the connection must allow|refused unless the connection allows changes/, `${declared.name} says it changes`);
+    } else {
+      assert.match(declared.description, /Reads only\.$/, `${declared.name} says it only reads`);
+    }
+  }
+  assert.match(inspected.functions.find((declared) => declared.name === 'armRequest').description, /^DANGEROUS/);
+  assert.equal(inspected.skills.length, 1);
+});
+
+const AZ_SUB = '11111111-2222-3333-4444-555555555555';
+const AZ_OTHER = '99999999-8888-7777-6666-555555555555';
+const AZ_TENANT = 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee';
+const AZ_CLIENT = '12345678-1234-1234-1234-123456789abc';
+
+/** An Azure connection as the server hands one over: its fields, and the secret as stored. */
+function azureConnection(fields = {}, url = 'https://management.azure.com') {
+  return {
+    id: 4,
+    type: 'HTTP',
+    pluginType: 'azure/azure',
+    url,
+    authType: 'API_KEY',
+    secret: 'cl1ent~s3cret',
+    headers: { Authorization: 'cl1ent~s3cret' },
+    fields: { tenantId: AZ_TENANT, clientId: AZ_CLIENT, subscriptionId: AZ_SUB, ...fields },
+  };
+}
+
+/**
+ * Entra ID and ARM, answering as they do and remembering every request. Routed
+ * by method and path without the query; the query is the test's to read.
+ */
+function azureAnswering(overrides = {}) {
+  const asked = [];
+  const reply = (status, json, headers = {}) => ({ status, headers, body: json === undefined ? '' : JSON.stringify(json), json });
+  const vm = (name, group, power) => ({
+    id: `/subscriptions/${AZ_SUB}/resourceGroups/${group}/providers/Microsoft.Compute/virtualMachines/${name}`,
+    name,
+    location: 'westeurope',
+    properties: {
+      hardwareProfile: { vmSize: 'Standard_B2s' },
+      storageProfile: { osDisk: { osType: 'Linux' } },
+      instanceView: { statuses: [{ code: 'ProvisioningState/succeeded' }, { code: `PowerState/${power}` }] },
+    },
+  });
+  const sub = `/subscriptions/${AZ_SUB}`;
+  const web = `${sub}/resourceGroups/shop/providers/Microsoft.Compute/virtualMachines/web-1`;
+  const routes = {
+    [`POST https://login.microsoftonline.com/${AZ_TENANT}/oauth2/v2.0/token`]: () => reply(200, { token_type: 'Bearer', expires_in: 3599, access_token: 'tok-1' }),
+    'GET /subscriptions': (what) => what.url.includes('page=2')
+      ? reply(200, { value: [{ subscriptionId: AZ_OTHER, displayName: 'Staging', state: 'Enabled', tenantId: AZ_TENANT }] })
+      : reply(200, {
+        value: [{ subscriptionId: AZ_SUB, displayName: 'Production', state: 'Enabled', tenantId: AZ_TENANT }],
+        nextLink: 'https://management.azure.com/subscriptions?api-version=2022-12-01&page=2',
+      }),
+    [`GET ${sub}/resourcegroups`]: () => reply(200, { value: [
+      { id: `${sub}/resourceGroups/shop`, name: 'shop', location: 'westeurope', properties: { provisioningState: 'Succeeded' }, tags: { env: 'prod' } },
+    ] }),
+    [`GET ${sub}/resources`]: () => reply(200, { value: [
+      { id: web, name: 'web-1', type: 'Microsoft.Compute/virtualMachines', location: 'westeurope', tags: { env: 'prod' } },
+      { id: `${sub}/resourceGroups/test/providers/Microsoft.Compute/virtualMachines/web-2`, name: 'web-2', type: 'Microsoft.Compute/virtualMachines', location: 'westeurope', tags: { env: 'test' } },
+    ] }),
+    [`GET ${sub}/providers/Microsoft.Compute/virtualMachines`]: () => reply(200, { value: [vm('web-1', 'shop', 'running'), vm('web-2', 'test', 'deallocated')] }),
+    [`GET ${web}/instanceView`]: () => reply(200, {
+      computerName: 'web-1', osName: 'ubuntu', osVersion: '24.04',
+      statuses: [{ code: 'ProvisioningState/succeeded', level: 'Info', displayStatus: 'Provisioning succeeded' }, { code: 'PowerState/stopped', level: 'Info', displayStatus: 'VM stopped' }],
+      vmAgent: { vmAgentVersion: '2.11', statuses: [{ displayStatus: 'Ready' }] },
+    }),
+    [`POST ${web}/start`]: () => reply(202, undefined, { 'Azure-AsyncOperation': 'https://management.azure.com/subscriptions/x/providers/Microsoft.Compute/locations/westeurope/operations/op-1?api-version=2024-07-01' }),
+    [`GET ${sub}/providers/Microsoft.Compute`]: () => reply(200, { namespace: 'Microsoft.Compute', resourceTypes: [
+      { resourceType: 'virtualMachines', apiVersions: ['2025-01-01-preview', '2024-11-01', '2024-07-01', '2023-09-01'] },
+    ] }),
+    [`GET ${web}`]: () => reply(200, { id: web, name: 'web-1', properties: { vmId: 'abc' } }),
+    'POST /providers/Microsoft.ResourceGraph/resources': (what) => what.body.options.$skipToken === 'next'
+      ? reply(200, { totalRecords: 3, count: 1, data: [{ name: 'c' }] })
+      : reply(200, { totalRecords: 3, count: 2, data: [{ name: 'a' }, { name: 'b' }], $skipToken: 'next' }),
+    [`POST ${sub}/providers/Microsoft.CostManagement/query`]: () => reply(200, { properties: {
+      columns: [{ name: 'Cost', type: 'Number' }, { name: 'ResourceGroupName', type: 'String' }, { name: 'Currency', type: 'String' }],
+      rows: [[12.5, 'test', 'EUR'], [100.25, 'shop', 'EUR']],
+    } }),
+    [`GET ${web}/providers/Microsoft.Insights/metrics`]: () => reply(200, {
+      timespan: 'x', interval: 'PT5M',
+      value: [{ name: { value: 'Percentage CPU' }, unit: 'Percent', timeseries: [{ data: [
+        { timeStamp: '2026-12-12T10:00:00Z', average: 10 }, { timeStamp: '2026-12-12T10:05:00Z' }, { timeStamp: '2026-12-12T10:10:00Z', average: 30 },
+      ] }] }],
+    }),
+    [`GET ${sub}/resourcegroups/shop`]: () => reply(200, { name: 'shop', location: 'westeurope' }),
+    [`GET ${sub}/resourcegroups/shop/resources`]: () => reply(200, { value: [{ name: 'web-1', type: 'Microsoft.Compute/virtualMachines' }] }),
+    [`DELETE ${sub}/resourcegroups/shop`]: () => reply(202, undefined, { Location: 'https://management.azure.com/subscriptions/x/operationresults/del-1' }),
+    [`PUT ${sub}/resourcegroups/fresh`]: (what) => reply(201, { id: `${sub}/resourceGroups/fresh`, name: 'fresh', location: what.body.location, tags: what.body.tags, properties: { provisioningState: 'Succeeded' } }),
+    [`PATCH ${web}/providers/Microsoft.Resources/tags/default`]: (what) => reply(200, { properties: { tags: { env: 'prod', ...what.body.properties.tags } } }),
+    ...overrides,
+  };
+  return {
+    asked,
+    request: (what) => {
+      asked.push(what);
+      const bare = what.url.split('?')[0];
+      const path = bare.replace(/^https:\/\/management\.azure\.com/, '');
+      const route = routes[`${what.method} ${path}`] ?? routes[`${what.method} ${bare}`];
+      if (route === undefined) {
+        return reply(404, { error: { code: 'ResourceNotFound', message: `nothing at ${what.method} ${path}` } });
+      }
+      return route(what);
+    },
+  };
+}
+
+async function azurePlugin() {
+  const url = new URL('../../plugins/azure/azure.js', import.meta.url);
+  const { default: Azure } = await import(url.href);
+  const plugin = Object.create(Azure.prototype);
+  const functions = plugin.functions();
+  return { plugin, call: (name) => functions.find((one) => one.name === name) };
+}
+
+test('azure signs in once with client credentials, and pages subscriptions by nextLink', async () => {
+  const { plugin, call } = await azurePlugin();
+  const azure = azureConnection();
+
+  assert.throws(() => call('listSubscriptions').run(null), /no Azure connection was given/);
+  assert.throws(() => call('listSubscriptions').run(7), /not an Azure connection of this plugin's kind/);
+  assert.throws(() => call('listSubscriptions').run(azureConnection({ clientId: 'not-a-guid' })), /client id not-a-guid is not a GUID/);
+  assert.throws(() => call('listSubscriptions').run({ ...azure, secret: '' }), /has no client secret/);
+
+  const front = globalThis.orknux.http.request;
+  const fake = azureAnswering();
+  let listed;
+  let groups;
+  let checked;
+  try {
+    globalThis.orknux.http.request = fake.request;
+    listed = call('listSubscriptions').run(azure);
+    /* By name rather than by id. */
+    groups = call('listResourceGroups').run(azure, 'production', 'env=prod', 200);
+    checked = plugin.connectionTypes()[0].check(azure);
+  } finally {
+    globalThis.orknux.http.request = front;
+  }
+
+  /* The client-credentials grant, form-encoded, for ARM's own scope. */
+  const signIns = fake.asked.filter((one) => one.url.includes('/oauth2/v2.0/token'));
+  assert.equal(signIns[0].url, `https://login.microsoftonline.com/${AZ_TENANT}/oauth2/v2.0/token`);
+  assert.equal(signIns[0].headers['content-type'], 'application/x-www-form-urlencoded');
+  assert.equal(
+    signIns[0].body,
+    `grant_type=client_credentials&client_id=${AZ_CLIENT}&client_secret=cl1ent~s3cret&scope=${encodeURIComponent('https://management.azure.com/.default')}`,
+  );
+  /* The token, held for the rest of the call: one sign-in, however many pages. */
+  assert.equal(signIns.length, 1, 'the token was asked for once and reused');
+
+  /* The secret goes to Entra ID and nowhere else; ARM sees only the token. */
+  const toArm = fake.asked.filter((one) => one.url.startsWith('https://management.azure.com'));
+  assert.ok(toArm.every((one) => one.headers.authorization === 'Bearer tok-1'), 'every ARM request carries the token');
+  assert.ok(toArm.every((one) => !JSON.stringify(one).includes('s3cret')), 'no ARM request carries the secret');
+
+  assert.equal(fake.asked[1].url, 'https://management.azure.com/subscriptions?api-version=2022-12-01');
+  assert.deepEqual(listed.subscriptions.map((one) => [one.name, one.isDefault]), [['Production', true], ['Staging', false]]);
+
+  const groupAsk = fake.asked.find((one) => one.url.includes('/resourcegroups?'));
+  assert.equal(
+    groupAsk.url,
+    `https://management.azure.com/subscriptions/${AZ_SUB}/resourcegroups?api-version=2021-04-01&$filter=${encodeURIComponent("tagName eq 'env' and tagValue eq 'prod'")}`,
+  );
+  assert.deepEqual(groups.groups.map((one) => one.name), ['shop']);
+
+  assert.deepEqual(checked, { ok: true, message: 'signed in - 2 subscriptions visible, default Production; read only' });
+
+  /* A sovereign cloud signs in where that cloud does. */
+  const china = azureAnswering({
+    [`POST https://login.chinacloudapi.cn/${AZ_TENANT}/oauth2/v2.0/token`]: () => ({ status: 200, headers: {}, body: '', json: { access_token: 'tok-cn', expires_in: 3599 } }),
+  });
+  try {
+    globalThis.orknux.http.request = china.request;
+    assert.throws(() => call('listSubscriptions').run(azureConnection({}, 'https://management.chinacloudapi.cn')));
+  } finally {
+    globalThis.orknux.http.request = front;
+  }
+  assert.equal(china.asked[0].url, `https://login.chinacloudapi.cn/${AZ_TENANT}/oauth2/v2.0/token`);
+  assert.match(china.asked[0].body, /scope=https%3A%2F%2Fmanagement\.chinacloudapi\.cn%2F\.default/);
+  assert.equal(china.asked[1].url, 'https://management.chinacloudapi.cn/subscriptions?api-version=2022-12-01');
+  assert.equal(china.asked[1].headers.authorization, 'Bearer tok-cn');
+});
+
+test('azure says why Entra ID or ARM refused, and how long a 429 asks to wait', async () => {
+  const { call } = await azurePlugin();
+  const azure = azureConnection();
+  const front = globalThis.orknux.http.request;
+  try {
+    globalThis.orknux.http.request = () => ({
+      status: 401, headers: {}, body: '',
+      json: { error: 'invalid_client', error_description: "AADSTS7000215: Invalid client secret provided. Ensure the secret being sent in the request is the client secret value.\r\nTrace ID: abc", error_codes: [7000215] },
+    });
+    /* Another principal, since the tokens of this module's earlier calls are still held - as they would be within one call. */
+    assert.throws(() => call('listSubscriptions').run(azureConnection({ clientId: '87654321-4321-4321-4321-cba987654321' })), (error) => {
+      assert.match(error.message, /Entra ID refused to sign the service principal in \(401\): the client secret is wrong - store the secret's Value, not its Secret ID/);
+      assert.doesNotMatch(error.message, /s3cret|Trace ID/);
+      return true;
+    });
+
+    const denied = azureAnswering({
+      [`GET /subscriptions/${AZ_SUB}/resourcegroups`]: () => ({
+        status: 403, headers: {}, body: '',
+        json: { error: { code: 'AuthorizationFailed', message: "The client 'x' does not have authorization to perform action 'Microsoft.Resources/subscriptions/resourcegroups/read'." } },
+      }),
+    });
+    globalThis.orknux.http.request = denied.request;
+    assert.throws(
+      () => call('listResourceGroups').run(azure, '', '', 200),
+      /Azure answered 403 - AuthorizationFailed: The client 'x' does not have authorization .* - the service principal has no role that allows this here - Reader is enough to read, Contributor .* \[GET \/subscriptions\/11111111-2222-3333-4444-555555555555\/resourcegroups\]/,
+    );
+
+    const busy = azureAnswering({
+      [`GET /subscriptions/${AZ_SUB}/resourcegroups`]: () => ({ status: 429, headers: { 'Retry-After': '17' }, body: '{}', json: {} }),
+    });
+    globalThis.orknux.http.request = busy.request;
+    assert.throws(() => call('listResourceGroups').run(azure, '', '', 200), (error) => {
+      assert.match(error.message, /Azure Resource Manager is throttling these requests \(429\) and asks to wait 17 seconds before the next/);
+      assert.equal(error.retryAfter, 17);
+      return true;
+    });
+
+    /* A nextLink on another host is not followed with the token. */
+    const astray = azureAnswering({
+      'GET /subscriptions': () => ({ status: 200, headers: {}, body: '', json: { value: [], nextLink: 'https://evil.example.com/steal' } }),
+    });
+    globalThis.orknux.http.request = astray.request;
+    assert.throws(() => call('listSubscriptions').run(azure), /https:\/\/evil\.example\.com is not this connection's ARM host \(https:\/\/management\.azure\.com\), so the token is not sent there/);
+    assert.ok(!astray.asked.some((one) => one.url.includes('evil')), 'nothing went to the other host');
+  } finally {
+    globalThis.orknux.http.request = front;
+  }
+});
+
+test('azure sends its token only over https to exactly the ARM host, however the address is dressed', async () => {
+  const { call } = await azurePlugin();
+  const azure = azureConnection();
+  const front = globalThis.orknux.http.request;
+  const web = `/subscriptions/${AZ_SUB}/resourceGroups/shop/providers/Microsoft.Compute/virtualMachines/web-1`;
+  try {
+    /* A nextLink whose host reads as ARM's up to its first colon, and is evil.example to an HTTP client. */
+    const astray = azureAnswering({
+      'GET /subscriptions': () => ({ status: 200, headers: {}, body: '', json: { value: [], nextLink: 'https://management.azure.com:x@evil.example/steal' } }),
+    });
+    globalThis.orknux.http.request = astray.request;
+    assert.throws(() => call('listSubscriptions').run(azure), /management\.azure\.com:x@evil\.example is not this connection's ARM host/);
+    assert.ok(!astray.asked.some((one) => one.url.includes('evil')), 'nothing went to the other host');
+
+    const fake = azureAnswering();
+    globalThis.orknux.http.request = fake.request;
+    for (const address of [
+      'https://management.azure.com:x@evil.example/steal',
+      'https://management.azure.com@evil.example/steal',
+      `http://management.azure.com${web}?api-version=2024-07-01`,
+      `https://management.azure.com:8443${web}?api-version=2024-07-01`,
+      `https://management.azure.com.evil.example${web}?api-version=2024-07-01`,
+    ]) {
+      assert.throws(() => call('armRequest').run(azure, 'GET', address, '', {}), /is not this connection's ARM host \(https:\/\/management\.azure\.com\), so the token is not sent there/, address);
+    }
+    assert.ok(!fake.asked.some((one) => !one.url.startsWith('https://management.azure.com/') && !one.url.startsWith('https://login.microsoftonline.com/')), 'nothing went anywhere else');
+
+    /* A connection pointed at cleartext is refused before anything is sent. */
+    assert.throws(() => call('listSubscriptions').run(azureConnection({}, 'http://management.azure.com')), /should be an https address/);
+  } finally {
+    globalThis.orknux.http.request = front;
+  }
+});
+
+test('azure puts the slash on a relative armRequest path that already carries its api-version', async () => {
+  const { call } = await azurePlugin();
+  const azure = azureConnection();
+  const front = globalThis.orknux.http.request;
+  const fake = azureAnswering();
+  let got;
+  try {
+    globalThis.orknux.http.request = fake.request;
+    got = call('armRequest').run(azure, 'GET', `subscriptions/${AZ_SUB}/resourceGroups/shop/providers/Microsoft.Compute/virtualMachines/web-1?api-version=2024-07-01`, '', {});
+  } finally {
+    globalThis.orknux.http.request = front;
+  }
+  assert.equal(fake.asked.at(-1).url, `https://management.azure.com/subscriptions/${AZ_SUB}/resourceGroups/shop/providers/Microsoft.Compute/virtualMachines/web-1?api-version=2024-07-01`);
+  assert.equal(got.body.name, 'web-1');
+});
+
+test("azure lists one group's VMs as the VM List allows, and finds a VM by name in a subscription of thousands", async () => {
+  const { call } = await azurePlugin();
+  const azure = azureConnection();
+  const front = globalThis.orknux.http.request;
+  const sub = `/subscriptions/${AZ_SUB}`;
+  const machine = (name, group) => ({
+    id: `${sub}/resourceGroups/${group}/providers/Microsoft.Compute/virtualMachines/${name}`,
+    name,
+    type: 'Microsoft.Compute/virtualMachines',
+    location: 'westeurope',
+    properties: { hardwareProfile: { vmSize: 'Standard_B2s' }, storageProfile: { osDisk: { osType: 'Linux' } }, provisioningState: 'Succeeded' },
+  });
+  const view = (power) => ({ status: 200, headers: {}, body: '', json: { statuses: [{ code: 'ProvisioningState/succeeded' }, { code: `PowerState/${power}` }] } });
+  /* 1500 VMs, the one asked for last; unfiltered, ARM pages them a thousand at a time. */
+  const everything = Array.from({ length: 1500 }, (_, i) => machine(i === 1499 ? 'needle' : `vm-${i}`, i === 1499 ? 'deep' : 'bulk'));
+  const fake = azureAnswering({
+    /* As the VM List documents: $expand=instanceView only beside a valid $filter. */
+    [`GET ${sub}/resourceGroups/shop/providers/Microsoft.Compute/virtualMachines`]: (what) => /[?&]\$expand=/.test(what.url) && !/[?&]\$filter=/.test(what.url)
+      ? { status: 400, headers: {}, body: '', json: { error: { code: 'InvalidParameter', message: "The value of parameter '$expand' is invalid: instanceView can only be specified with a valid $filter." } } }
+      : { status: 200, headers: {}, body: '', json: { value: [machine('web-1', 'shop'), machine('web-3', 'shop')] } },
+    [`GET ${sub}/resourceGroups/shop/providers/Microsoft.Compute/virtualMachines/web-1/instanceView`]: () => view('running'),
+    [`GET ${sub}/resourceGroups/shop/providers/Microsoft.Compute/virtualMachines/web-3/instanceView`]: () => view('deallocated'),
+    [`GET ${sub}/resourceGroups/deep/providers/Microsoft.Compute/virtualMachines/needle/instanceView`]: () => view('running'),
+    [`GET ${sub}/resources`]: (what) => {
+      const filter = decodeURIComponent((/[?&]\$filter=([^&]*)/.exec(what.url) ?? [])[1] ?? '');
+      const part = /substringof\('([^']*)', name\)/.exec(filter);
+      const kept = everything.filter((one) => part === null || one.name.toLowerCase().includes(part[1].toLowerCase()));
+      const from = Number((/[?&]skip=(\d+)/.exec(what.url) ?? [])[1] ?? 0);
+      const page = kept.slice(from, from + 1000);
+      const next = from + 1000 < kept.length ? { nextLink: `https://management.azure.com${sub}/resources?api-version=2021-04-01&skip=${from + 1000}` } : {};
+      return { status: 200, headers: {}, body: '', json: { value: page, ...next } };
+    },
+  });
+  let listed;
+  let found;
+  try {
+    globalThis.orknux.http.request = fake.request;
+    listed = call('listVirtualMachines').run(azure, '', 'shop', 200);
+    found = call('getVirtualMachineStatus').run(azure, 'needle', '', '');
+  } finally {
+    globalThis.orknux.http.request = front;
+  }
+  assert.deepEqual(listed.machines.map((one) => [one.name, one.powerState, one.size]), [['web-1', 'running', 'Standard_B2s'], ['web-3', 'deallocated', 'Standard_B2s']]);
+  assert.equal(listed.running, 1);
+  assert.deepEqual([found.name, found.resourceGroup, found.powerState], ['needle', 'deep', 'running']);
+});
+
+test('azure reads VMs, resources, metrics, Resource Graph and costs in the shapes ARM answers', async () => {
+  const { call } = await azurePlugin();
+  const azure = azureConnection();
+  const front = globalThis.orknux.http.request;
+  const fake = azureAnswering();
+  let vms;
+  let status;
+  let resource;
+  let graph;
+  let costs;
+  let metrics;
+  try {
+    globalThis.orknux.http.request = fake.request;
+    vms = call('listVirtualMachines').run(azure, '', '', 200);
+    /* By name, with the group left out: found by listing the subscription. */
+    status = call('getVirtualMachineStatus').run(azure, 'web-1', '', '');
+    resource = call('getResource').run(azure, `/subscriptions/${AZ_SUB}/resourceGroups/shop/providers/Microsoft.Compute/virtualMachines/web-1`, '');
+    graph = call('queryResourceGraph').run(azure, 'Resources | project name', '', 2);
+    costs = call('queryCosts').run(azure, '', 'MonthToDate', '', '', 'resourcegroupname', 'None', 'ActualCost');
+    metrics = call('getMetrics').run(azure, `/subscriptions/${AZ_SUB}/resourceGroups/shop/providers/Microsoft.Compute/virtualMachines/web-1`, 'Percentage CPU', 'PT6H', 'PT5M', 'average');
+
+    assert.throws(() => call('getVirtualMachineStatus').run(azure, 'nowhere', '', ''), /there is no virtual machine named nowhere in subscription/);
+    assert.throws(() => call('getResource').run(azure, 'web-1', ''), /\/web-1 is not a resource id - one starts \/subscriptions\/<id>/);
+    assert.throws(() => call('getMetrics').run(azure, `/subscriptions/${AZ_SUB}`, 'x', 'yesterday', 'PT5M', 'Average'), /yesterday is not a timespan/);
+    assert.throws(() => call('queryCosts').run(azure, '', 'Custom', '2026-11-01', '', '', 'None', 'ActualCost'), /a Custom timeframe needs from and to/);
+    assert.throws(() => call('listResources').run(azure, '', '', 'virtualMachines', '', 200), /is not a resource type - write it as namespace\/type/);
+  } finally {
+    globalThis.orknux.http.request = front;
+  }
+
+  assert.ok(fake.asked.some((one) => one.url === `https://management.azure.com/subscriptions/${AZ_SUB}/providers/Microsoft.Compute/virtualMachines?api-version=2024-07-01&statusOnly=true`));
+  assert.deepEqual(vms.machines.map((one) => [one.name, one.resourceGroup, one.powerState, one.size]), [['web-1', 'shop', 'running', 'Standard_B2s'], ['web-2', 'test', 'deallocated', 'Standard_B2s']]);
+  assert.equal(vms.running, 1);
+
+  assert.deepEqual([status.name, status.resourceGroup, status.powerState, status.vmAgent.version], ['web-1', 'shop', 'stopped', '2.11']);
+
+  /* The newest version the provider serves that is not a preview. */
+  assert.equal(resource.apiVersion, '2024-11-01');
+  assert.ok(fake.asked.some((one) => one.url === `https://management.azure.com/subscriptions/${AZ_SUB}/resourceGroups/shop/providers/Microsoft.Compute/virtualMachines/web-1?api-version=2024-11-01`));
+
+  /* Resource Graph: the default subscription, a page of the limit, and cut where a skip token remained. */
+  const ask = fake.asked.find((one) => one.url.includes('ResourceGraph'));
+  assert.equal(ask.url, 'https://management.azure.com/providers/Microsoft.ResourceGraph/resources?api-version=2022-10-01');
+  assert.deepEqual(ask.body, { subscriptions: [AZ_SUB], query: 'Resources | project name', options: { $top: 2, resultFormat: 'objectArray' } });
+  assert.deepEqual(graph.rows, [{ name: 'a' }, { name: 'b' }]);
+  assert.equal(graph.cut, true);
+  assert.equal(graph.totalRecords, 3);
+
+  /* Costs: rows as objects, the most expensive first, and the total. */
+  const costAsk = fake.asked.find((one) => one.url.includes('CostManagement'));
+  assert.deepEqual(costAsk.body, {
+    type: 'ActualCost',
+    timeframe: 'MonthToDate',
+    dataset: { granularity: 'None', aggregation: { totalCost: { name: 'Cost', function: 'Sum' } }, grouping: [{ type: 'Dimension', name: 'ResourceGroupName' }] },
+  });
+  assert.deepEqual(costs.rows.map((row) => [row.ResourceGroupName, row.Cost]), [['shop', 100.25], ['test', 12.5]]);
+  assert.deepEqual([costs.total, costs.currency], [112.75, 'EUR']);
+
+  /* Metrics: an interval of six hours ending now, and the gaps left out of the points. */
+  const metricAsk = fake.asked.find((one) => one.url.includes('/metrics?'));
+  const span = decodeURIComponent(/timespan=([^&]+)/.exec(metricAsk.url)[1]).split('/');
+  assert.ok(Math.abs(Date.parse(span[1]) - Date.parse(span[0]) - 6 * 3600 * 1000) < 2000, 'six hours');
+  assert.match(metricAsk.url, /metricnames=Percentage%20CPU&.*interval=PT5M&aggregation=Average/);
+  assert.deepEqual(metrics.series[0].points.map((point) => point.value), [10, 30]);
+  assert.deepEqual(metrics.series[0].summary, { min: 10, max: 30, average: 20, last: 30, count: 2 });
+});
+
+test('azure refuses every change until the connection allows it, and sends nothing first', async () => {
+  const { call } = await azurePlugin();
+  const readOnly = azureConnection();
+  const front = globalThis.orknux.http.request;
+  const fake = azureAnswering();
+  const web = `/subscriptions/${AZ_SUB}/resourceGroups/shop/providers/Microsoft.Compute/virtualMachines/web-1`;
+  try {
+    globalThis.orknux.http.request = fake.request;
+    const refusal = /changes Azure, and this Azure connection does not allow changes - nothing was sent/;
+    assert.throws(() => call('startVirtualMachine').run(readOnly, 'web-1', 'shop', ''), refusal);
+    assert.throws(() => call('stopVirtualMachine').run(readOnly, 'web-1', 'shop', ''), refusal);
+    assert.throws(() => call('restartVirtualMachine').run(readOnly, 'web-1', 'shop', ''), refusal);
+    assert.throws(() => call('deallocateVirtualMachine').run(readOnly, 'web-1', 'shop', ''), refusal);
+    assert.throws(() => call('restartWebApp').run(readOnly, 'shop-web', 'shop', '', false), refusal);
+    assert.throws(() => call('createResourceGroup').run(readOnly, 'fresh', 'westeurope', {}, ''), refusal);
+    assert.throws(() => call('deleteResourceGroup').run(readOnly, 'shop', 'shop', ''), refusal);
+    assert.throws(() => call('setTags').run(readOnly, web, { owner: 'ops' }, 'merge'), refusal);
+    assert.throws(() => call('armRequest').run(readOnly, 'POST', `${web}/start`, '2024-07-01', {}), /armRequest with POST changes Azure/);
+    assert.throws(() => call('armRequest').run(azureConnection({ allowChanges: 'no' }), 'DELETE', web, '2024-07-01', {}), refusal);
+  } finally {
+    globalThis.orknux.http.request = front;
+  }
+  assert.deepEqual(fake.asked, [], 'not even a sign-in went out');
+
+  /* A GET through armRequest is a read, and is not held. */
+  let got;
+  try {
+    globalThis.orknux.http.request = fake.request;
+    got = call('armRequest').run(readOnly, 'get', web, '2024-07-01', {});
+  } finally {
+    globalThis.orknux.http.request = front;
+  }
+  assert.deepEqual([got.method, got.status, got.body.name], ['GET', 200, 'web-1']);
+  assert.ok(!('body' in fake.asked.at(-1)), 'a GET sends no body');
+});
+
+test('azure makes the changes ARM documents, once the connection allows them', async () => {
+  const { call } = await azurePlugin();
+  const azure = azureConnection({ allowChanges: 'yes' });
+  const front = globalThis.orknux.http.request;
+  const fake = azureAnswering();
+  const sub = `/subscriptions/${AZ_SUB}`;
+  const web = `${sub}/resourceGroups/shop/providers/Microsoft.Compute/virtualMachines/web-1`;
+  let started;
+  let created;
+  let deleted;
+  let tagged;
+  try {
+    globalThis.orknux.http.request = fake.request;
+    started = call('startVirtualMachine').run(azure, web, '', '');
+    created = call('createResourceGroup').run(azure, 'fresh', 'West Europe', { owner: 'ops' }, '');
+    tagged = call('setTags').run(azure, web, { owner: 'ops' }, '');
+
+    assert.throws(() => call('createResourceGroup').run(azure, 'shop', 'westeurope', {}, ''), /a resource group named shop already exists in westeurope - nothing was changed/);
+    assert.throws(() => call('deleteResourceGroup').run(azure, 'shop', 'Shop', ''), /confirmName has to repeat its name exactly .* Nothing was deleted/);
+    assert.ok(!fake.asked.some((one) => one.method === 'DELETE'), 'a mistyped confirmation deletes nothing');
+    deleted = call('deleteResourceGroup').run(azure, 'shop', 'shop', '');
+
+    assert.throws(() => call('setTags').run(azure, web, { owner: 'ops' }, 'overwrite'), /overwrite is not a mode/);
+    assert.throws(() => call('armRequest').run(azure, 'PUT', web, '', {}), /apiVersion is needed/);
+  } finally {
+    globalThis.orknux.http.request = front;
+  }
+
+  const start = fake.asked.find((one) => one.method === 'POST' && one.url.includes('/start'));
+  assert.equal(start.url, `https://management.azure.com${web}/start?api-version=2024-07-01`);
+  assert.equal(started.powerStateBefore, 'stopped');
+  assert.equal(started.accepted, true);
+  assert.match(started.operation, /operations\/op-1/);
+
+  const put = fake.asked.find((one) => one.method === 'PUT');
+  assert.equal(put.url, `https://management.azure.com${sub}/resourcegroups/fresh?api-version=2021-04-01`);
+  assert.deepEqual(put.body, { location: 'westeurope', tags: { owner: 'ops' } });
+  assert.deepEqual([created.name, created.location], ['fresh', 'westeurope']);
+
+  const patch = fake.asked.find((one) => one.method === 'PATCH');
+  assert.equal(patch.url, `https://management.azure.com${web}/providers/Microsoft.Resources/tags/default?api-version=2021-04-01`);
+  assert.deepEqual(patch.body, { operation: 'Merge', properties: { tags: { owner: 'ops' } } });
+  assert.deepEqual(tagged.tags, { env: 'prod', owner: 'ops' });
+
+  assert.equal(fake.asked.filter((one) => one.method === 'DELETE').length, 1);
+  assert.deepEqual([deleted.resourcesDeleted, deleted.accepted], [1, true]);
+  assert.match(deleted.note, /Azure accepted the deletion of shop and the 1 resources in it/);
+});
+
 test('the anki plugin declares what the server would accept', async () => {
   const inspected = await inspect(shipped('anki'));
 
@@ -5824,6 +6341,7 @@ test('the sweeps below are sweeping something', () => {
   assert.deepEqual(everyPlugin, [
     'activemq',
     'anki',
+    'azure',
     'confluence',
     'github',
     'gmail',

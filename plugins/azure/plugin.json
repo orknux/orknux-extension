@@ -1,0 +1,16 @@
+{
+  "$schema": "https://orknux.ai/marketplace/plugin.schema.json",
+  "key": "azure",
+  "name": "Azure",
+  "author": "Orknux",
+  "tags": [
+    "azure",
+    "cloud",
+    "observability",
+    "operations"
+  ],
+  "summary": "Read the Azure subscriptions a service principal can see - resources, VMs and their power state, web apps, metrics, the Activity Log, Resource Graph queries and costs - and, where a connection allows it, start, stop and restart, manage resource groups and tags.",
+  "version": "0.1.0",
+  "icon": "icon.svg",
+  "descriptionPath": "README.md"
+}

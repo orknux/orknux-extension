@@ -110,6 +110,16 @@ restart` does, or deletes a pod. A Secret's values never come back.
 
     https://raw.githubusercontent.com/michjak-szymanski/orknux-extension/main/plugins/rancher/rancher.js
 
+**[azure](plugins/azure/azure.js)** reads Azure through Resource Manager with
+a service principal - subscriptions and resource groups, virtual machines and
+whether they are running, web apps, any resource by id, metrics, the Activity
+Log, Resource Graph queries and costs. Where a connection allows changes, it
+starts, stops, restarts and deallocates VMs, restarts web apps, creates and
+deletes resource groups, sets tags and makes any ARM request; the token goes to
+the connection's own ARM host and nowhere else.
+
+    https://raw.githubusercontent.com/michjak-szymanski/orknux-extension/main/plugins/azure/azure.js
+
 Each folder holds the plugin, its `plugin.json` marketplace manifest, the
 `README.md` that manifest names and the two icons — one file each, as the
 server loads them.
