@@ -93,7 +93,9 @@ Lists are capped - `listItems` at 200 rows unless `limit` says otherwise, 2000
 at most, following Miro's cursor page by page - and say when they were cut and
 how to narrow them. Text comes back without the HTML Miro keeps it in; text
 sent is taken as plain text, its lines kept, unless it is written in Miro's
-inline HTML (`<strong>`, `<ul><li>`, ...).
+inline HTML (`<strong>`, `<ul><li>`, ...) - and then only those tags are kept,
+a link only with an http, https or mailto address, and anything else is shown
+as the text it is.
 
 ### Where things go
 

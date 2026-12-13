@@ -7373,6 +7373,47 @@ test('miro says a refusal in words, and a spent budget with when it resets', asy
   assert.equal(withMiro(gone, () => plugin.connectionTypes()[0].check(miro)).ok, false);
 });
 
+test('miro sends its token only over https to a plain host, however the address is dressed', async () => {
+  const { call } = await miroPlugin();
+  for (const url of ['https://api.miro.com:x@evil.example', 'https://api.miro.com@evil.example', 'http://api.miro.com', 'https://api.miro.com%2Eevil.example']) {
+    const fake = miroAnswering();
+    const miro = { ...miroConnection({ defaultBoard: MIRO_BOARD }), url };
+    assert.throws(() => withMiro(fake, () => call('listBoards').run(miro, '', 50)), /should be an https address with a plain host/, url);
+    assert.equal(fake.asked.length, 0, `nothing was sent for ${url}`);
+  }
+});
+
+test('miro resizes a sticky note by either side, refuses a text its height in words, and keeps only inline tags in written HTML', async () => {
+  const { call } = await miroPlugin();
+  const miro = miroConnection({ defaultBoard: MIRO_BOARD, allowChanges: 'yes' });
+  const text = miroAnswering({
+    [`GET ${MIRO_PATH}/items/14`]: () => ({ status: 200, headers: {}, body: '', json: miroItem('14', 'text', { data: { content: '<p>hello</p>' } }) }),
+    [`PATCH ${MIRO_PATH}/texts/14`]: (what) => ({ status: 200, headers: {}, body: '', json: miroItem('14', 'text', { data: what.body.data ?? { content: '<p>hello</p>' } }) }),
+  });
+
+  /* A sticky note takes its height alone; Miro keeps its proportions. */
+  const tall = miroAnswering();
+  withMiro(tall, () => call('updateItem').run(miro, '10', '', '', {}, '', { height: 400 }, '', {}));
+  assert.deepEqual(tall.asked.find((one) => one.method === 'PATCH').body, { geometry: { height: 400 } });
+  assert.throws(() => withMiro(miroAnswering(), () => call('updateItem').run(miro, '10', '', '', {}, '', { width: 300, height: 400 }, '', {})), /a sticky note keeps its proportions, so Miro takes its width or its height, not both/);
+
+  /* A text's height follows its words, so asking for one is said rather than dropped. */
+  assert.throws(() => withMiro(text, () => call('updateItem').run(miro, '14', '', '', {}, '', { height: 400 }, '', {})), /a text grows to fit what it says, so Miro takes only its width/);
+  assert.ok(!text.asked.some((one) => one.method === 'PATCH'), 'nothing was changed');
+
+  /* Written HTML: Miro's inline tags kept, everything else shown as text. */
+  const writing = miroAnswering();
+  withMiro(writing, () => call('updateItem').run(
+    miro, '10', '',
+    '<b onclick="x()">bold</b> <script>alert(1)</script><img src=x onerror=alert(1)> <a href="javascript:alert(1)">no</a> <a href="https://example.com/?a=1&amp;b=2" style="x">yes</a> R&D &amp; co<br/>',
+    {}, '', {}, '', {},
+  ));
+  assert.equal(
+    writing.asked.find((one) => one.method === 'PATCH').body.data.content,
+    '<b>bold</b> &lt;script&gt;alert(1)&lt;/script&gt;&lt;img src=x onerror=alert(1)&gt; <a>no</a> <a href="https://example.com/?a=1&amp;b=2">yes</a> R&amp;D &amp; co<br>',
+  );
+});
+
 test('miro tags, updates and deletes the way each kind of item takes it', async () => {
   const { call } = await miroPlugin();
   const miro = miroConnection({ defaultBoard: MIRO_BOARD, allowChanges: 'yes' });

@@ -154,13 +154,44 @@ function miroOf(connection) {
 /** The API's root for this connection, without a trailing slash. */
 function apiRoot(connection) {
   const url = given(connection.url).replace(/\/+$/, '').replace(/\/v[12]$/i, '');
-  return url.length === 0 ? DEFAULT_API : url;
+  const root = url.length === 0 ? DEFAULT_API : url;
+  const origin = originOf(root);
+  if (origin === null || origin.scheme !== 'https') {
+    throw new Error(`the Miro connection's URL ${root} should be an https address with a plain host, as https://api.miro.com`);
+  }
+  return root;
 }
 
-/** The host part of an address, lowercased - there is no URL class in the sandbox. */
+/**
+ * An address's scheme, host and port, or null where its authority is anything
+ * but a plain host name and an optional port. There is no URL class in the
+ * sandbox, and reading less strictly than the server's HTTP client is how a
+ * token leaks: `https://api.miro.com:x@evil.example/` reads as Miro's host up
+ * to its first colon, while the client sends it to evil.example with
+ * `api.miro.com:x` as its user. So userinfo, IP literals, percent escapes and
+ * anything else unusual are refused rather than interpreted.
+ */
+function originOf(address) {
+  const found = /^([A-Za-z][A-Za-z0-9+.-]*):\/\/([^/?#]*)/.exec(String(address));
+  if (found === null) return null;
+  const parts = /^([A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9-]*[A-Za-z0-9])?)*)(?::(\d{1,5}))?$/.exec(found[2]);
+  if (parts === null) return null;
+  const scheme = found[1].toLowerCase();
+  const port = parts[2] !== undefined ? Number(parts[2]) : scheme === 'https' ? 443 : scheme === 'http' ? 80 : null;
+  return { scheme, host: parts[1].toLowerCase(), port };
+}
+
+/** The host part of an address as written, lowercased, for saying where something would have gone. */
 function hostOf(address) {
-  const found = /^https?:\/\/([^/?#:]+)/i.exec(address);
+  const found = /^[A-Za-z][A-Za-z0-9+.-]*:\/\/([^/?#]*)/.exec(String(address));
   return found === null ? '' : found[1].toLowerCase();
+}
+
+/** Whether an address is https to exactly the host and port of `root` - the only place a token may go. */
+function sameOrigin(address, root) {
+  const there = originOf(address);
+  const home = originOf(root);
+  return there !== null && home !== null && there.scheme === 'https' && there.host === home.host && there.port === home.port;
 }
 
 /** The token as a bearer header wants it: a pasted "Bearer x" is forgiven. */
@@ -296,8 +327,8 @@ function refusal(answered, method, path) {
 function addressOf(connection, asked) {
   const root = apiRoot(connection);
   if (/^https?:\/\//i.test(asked.path)) {
-    if (hostOf(asked.path) !== hostOf(root)) {
-      throw new Error(`${hostOf(asked.path)} is not this connection's Miro host (${hostOf(root)}), so the token is not sent there`);
+    if (!sameOrigin(asked.path, root)) {
+      throw new Error(`${hostOf(asked.path)} is not this connection's Miro host (${hostOf(root)}) over https, so the token is not sent there`);
     }
     return asked.path;
   }
@@ -487,17 +518,57 @@ function plainOf(html) {
     .trim();
 }
 
-/** The markup Miro takes inline, which a caller may send as it is. */
+/** The markup Miro takes inline, which a caller may send. */
 const INLINE_HTML = /<\/?(p|br|strong|b|em|i|u|s|a|ul|ol|li|span)\b[^>]*>/i;
 
+/** The names of those tags, matched whole. */
+const INLINE_TAGS = /^(p|br|strong|b|em|i|u|s|a|ul|ol|li|span)$/i;
+
+/** Any tag, for picking the allowed ones out of written HTML. */
+const ANY_TAG = /<(\/?)([A-Za-z][A-Za-z0-9]*)\b((?:[^>"']|"[^"]*"|'[^']*')*)>/g;
+
+/** Text in written HTML escaped, leaving an entity the caller already wrote as it is. */
+function escaped(text) {
+  return text
+    .replace(/&(?!(?:#\d{1,7}|#x[0-9A-Fa-f]{1,6}|[A-Za-z][A-Za-z0-9]{1,31});)/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+}
+
 /**
- * Content to write: HTML where the caller wrote Miro's inline tags, otherwise
- * plain text - escaped, so a `<` in it is shown rather than read as markup,
- * and with its line breaks kept.
+ * One allowed tag, rebuilt rather than passed on: its name, and for a link
+ * only an http, https or mailto href. Every other attribute - an event
+ * handler, a style - is dropped, since nothing here can say what Miro would
+ * make of it.
+ */
+function inlineTag(closing, name, attributes) {
+  const tag = name.toLowerCase();
+  if (closing) return tag === 'br' ? '' : `</${tag}>`;
+  if (tag !== 'a') return `<${tag}>`;
+  const found = /\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))/i.exec(attributes);
+  const href = found === null ? '' : (found[1] ?? found[2] ?? found[3]).trim();
+  return /^(https?:|mailto:)/i.test(href) ? `<a href="${escaped(href).replace(/"/g, '&quot;')}">` : '<a>';
+}
+
+/**
+ * Content to write. Where the caller wrote Miro's inline tags, those tags are
+ * kept and everything else is escaped - a `<script>` or an `<img onerror>`
+ * beside a `<b>` is shown as text, not sent as markup. Otherwise it is plain
+ * text, escaped, with its line breaks kept as paragraphs.
  */
 function contentOf(text) {
   const said = String(text ?? '');
-  if (INLINE_HTML.test(said)) return said;
+  if (INLINE_HTML.test(said)) {
+    let out = '';
+    let from = 0;
+    for (const found of said.matchAll(ANY_TAG)) {
+      const allowed = INLINE_TAGS.test(found[2]);
+      out += escaped(said.slice(from, found.index));
+      out += allowed ? inlineTag(found[1] === '/', found[2], found[3]) : escaped(found[0]);
+      from = found.index + found[0].length;
+    }
+    return out + escaped(said.slice(from));
+  }
   return said
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -1188,11 +1259,22 @@ function itemUpdated(miro, boardValue, itemValue, content, positionValue, color,
   const width = numberIn(size, 'width', 'size');
   const height = numberIn(size, 'height', 'size');
   if (width !== null || height !== null) {
-    // A sticky note and a text keep their own proportions, so Miro takes only a width for them.
-    body.geometry = type === 'sticky_note' || type === 'text' ? { width: width ?? Number(dig(before, 'geometry', 'width')) } : {
-      ...(width !== null ? { width } : {}),
-      ...(height !== null ? { height } : {}),
-    };
+    if (type === 'text') {
+      // A text's height follows what it says, so Miro takes only its width.
+      if (height !== null) throw new Error('a text grows to fit what it says, so Miro takes only its width - give size as {"width": ...}. Nothing was changed');
+      body.geometry = { width };
+    } else if (type === 'sticky_note') {
+      // A sticky note keeps its proportions, so Miro takes its width or its height, never both.
+      if (width !== null && height !== null) {
+        throw new Error('a sticky note keeps its proportions, so Miro takes its width or its height, not both - give one. Nothing was changed');
+      }
+      body.geometry = width !== null ? { width } : { height };
+    } else {
+      body.geometry = {
+        ...(width !== null ? { width } : {}),
+        ...(height !== null ? { height } : {}),
+      };
+    }
   }
   if (given(frameValue).length > 0) {
     if (type === 'frame') throw new Error('a frame cannot go inside another frame');
@@ -1856,7 +1938,7 @@ export default class Miro extends OrknuxPlugin {
         description:
           'Changes an item or a connector - a change, which the connection must allow. Give only what changes: ' +
           "content (its text; a card's or frame's title; a connector's caption), position (its centre), color, " +
-          'size ({"width", "height"}; a sticky note or text takes only a width), frame (moves it into that ' +
+          'size ({"width", "height"}; a sticky note takes one of the two, a text only a width), frame (moves it into that ' +
           "frame) and style (Miro's style fields, as {\"textAlign\": \"left\"}). Answers it before and after.",
         params: [
           CONNECTION,
