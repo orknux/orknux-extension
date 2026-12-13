@@ -106,7 +106,9 @@ const DRAWN = [
     title: 'Azure',
     paths: [
       'M7 18.5h10.5a4 4 0 0 0 .55-7.96A6 6 0 0 0 6.62 9.06A4.75 4.75 0 0 0 7 18.5z',
-
+    ],
+  },
+  {
     /* Nor TubeAlfred: a screen with a play mark, and a line of transcript under it. */
     plugin: 'tubealfred',
     title: 'TubeAlfred',
@@ -141,7 +143,10 @@ const DRAWN = [
       'M8.79 19.64h11.61c0-4.28-.73-7.64-2.44-10.39c-1.53-2.57-3.85-4.28-6.42-4.89l-.92-1.83l-1.22 2.14c-2.14 .92-3.67 2.75-4.58 5.19l-1.83 3.06c-.37 .61 0 1.41 .61 1.59l1.53 .49c.61 .18 1.22-.06 1.59-.55l.86-1.22c1.1-.18 2.2-.73 3.06-1.71c-.12 2.81-2.14 4.28-3.3 5.87c-.98 1.34-.98 2.2-.98 2.26z',
       'M6.65 19.64h14.36v1.83h-14.36z',
       'M14.29 5.77c1.83 1.34 3.06 3.67 3.42 6.84',
-
+    ],
+  },
+  {
+    /*
      * Go has no owner and so no mark: two lines each way of a board, a black
      * stone on one crossing - two rings close enough to read as solid - and a
      * white one on the opposite crossing, the lines stopping at their edges.
@@ -153,7 +158,9 @@ const DRAWN = [
       'M7 7m-2.65 0a2.65 2.65 0 1 0 5.3 0a2.65 2.65 0 1 0 -5.3 0',
       'M7 7m-1 0a1 1 0 1 0 2 0a1 1 0 1 0 -2 0',
       'M17 17m-3 0a3 3 0 1 0 6 0a3 3 0 1 0 -6 0',
-
+    ],
+  },
+  {
     /* A game, not a service, so nobody's mark: a king - two pieces stacked - seen from the side. */
     plugin: 'checkers',
     title: 'Checkers',

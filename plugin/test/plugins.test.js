@@ -6342,10 +6342,8 @@ test('the sweeps below are sweeping something', () => {
     'activemq',
     'anki',
     'azure',
-
-    'chess',
-
     'checkers',
+    'chess',
     'confluence',
     'figma',
     'github',
@@ -6360,9 +6358,8 @@ test('the sweeps below are sweeping something', () => {
     'rancher',
     'slack',
     'teams',
-    'wikipedia',
-
     'tubealfred',
+    'wikipedia',
   ]);
 });
 
@@ -7979,6 +7976,7 @@ test('wikipedia asks the wiki its connection names, and a connection test says w
   /* Without a contact, the User-Agent names only the plugin and where it lives. */
   assert.match(fake.asked[0].headers['user-agent'], /^Orknux-Wikipedia-plugin\/[\d.]+ \(https:\/\/github\.com\/[^;]+\)$/);
   assert.deepEqual(unchecked, { ok: false, message: 'xx.wikipedia.org answered with something other than JSON - is xx.wikipedia.org a MediaWiki wiki?' });
+});
 
 test('the figma plugin declares what the server would accept', async () => {
   const inspected = await inspect(shipped('figma'));
@@ -8004,30 +8002,6 @@ test('the figma plugin declares what the server would accept', async () => {
     'listComments', 'listComponents', 'listStyles', 'getVariables',
   ];
   const changes = ['postComment', 'replyToComment', 'deleteComment'];
-
-test('the miro plugin declares what the server would accept', async () => {
-  const inspected = await inspect(shipped('miro'));
-
-  assert.equal(inspected.id, 'miro');
-  assert.deepEqual(validate(inspected), []);
-
-  /* A connection kind of its own: Miro's API by default, the default board, the team and the switch. */
-  assert.equal(inspected.connectionTypes.length, 1);
-  const [kind] = inspected.connectionTypes;
-  assert.deepEqual([kind.name, kind.label, kind.defaultUrl, kind.checks], ['miro', 'Miro', 'https://api.miro.com', true]);
-  assert.deepEqual(kind.fields.map((field) => field.name), ['defaultBoard', 'teamId', 'allowChanges']);
-  assert.ok(kind.guide.length <= 4000, `the guide is ${kind.guide.length} characters`);
-  assert.match(kind.guide, /boards:read/);
-  assert.match(kind.guide, /api\.miro\.com/);
-
-  assert.deepEqual(inspected.permissions, []);
-  assert.deepEqual(inspected.capabilities, ['NETWORK_REQUEST']);
-
-  const reads = ['listBoards', 'getBoard', 'listItems', 'getItem', 'listFrameItems', 'listConnectors', 'listTags', 'listBoardMembers'];
-  const changes = [
-    'createStickyNote', 'createStickyNotes', 'createText', 'createShape', 'createCard', 'createFrame', 'createConnector',
-    'updateItem', 'deleteItem', 'tagItem', 'untagItem', 'createBoard', 'copyBoard',
-  ];
   assert.deepEqual(inspected.functions.map((declared) => declared.name), [...reads, ...changes]);
   /* Each a tool of its own, so each is granted to an agent on its own. */
   assert.deepEqual(inspected.tools.map((declared) => declared.name), [...reads, ...changes]);
@@ -8035,10 +8009,6 @@ test('the miro plugin declares what the server would accept', async () => {
     assert.deepEqual([declared.params[0].name, declared.params[0].type], ['figma', 'connection'], `${declared.name} takes Figma first`);
     if (changes.includes(declared.name)) {
       assert.match(declared.description, /a change, which the connection must allow/, `${declared.name} says it changes`);
-
-    assert.deepEqual([declared.params[0].name, declared.params[0].type], ['miro', 'connection'], `${declared.name} takes Miro first`);
-    if (changes.includes(declared.name)) {
-      assert.match(declared.description, /a (destructive )?change, which the connection must allow/, `${declared.name} says it changes`);
     } else {
       assert.match(declared.description, /Reads only\.$/, `${declared.name} says it only reads`);
     }
@@ -8156,240 +8126,6 @@ function figmaAnswering(overrides = {}) {
       { key: 's1', name: 'Heading/L', style_type: 'TEXT', node_id: '4:1', file_key: FIG_KEY },
       { key: 's2', name: 'Brand/Blue', style_type: 'FILL', node_id: '4:2', file_key: FIG_KEY },
     ] } }),
-
-});
-
-const MIRO_BOARD = 'uXjVO1234ab=';
-const MIRO_PATH = `/v2/boards/${MIRO_BOARD}`;
-
-/** A Miro connection as the server hands one over. */
-function miroConnection(fields = {}) {
-  return {
-    id: 9,
-    type: 'HTTP',
-    pluginType: 'miro/miro',
-    url: 'https://api.miro.com',
-    authType: 'API_KEY',
-    secret: 'eyJmiro-t0ken',
-    headers: { Authorization: 'eyJmiro-t0ken' },
-    fields: { defaultBoard: '', ...fields },
-  };
-}
-
-const miroItem = (id, type, extra = {}) => ({
-  id,
-  type,
-  data: {},
-  position: { x: 0, y: 0, origin: 'center', relativeTo: 'canvas_center' },
-  geometry: { width: 200, height: 200 },
-  ...extra,
-});
-
-/**
- * Miro's API, answering as it does and remembering every request: routed by
- * method and path without the query, which is the test's to read.
- */
-function miroAnswering(overrides = {}) {
-  const asked = [];
-  const reply = (status, json, headers = {}) => ({ status, headers, body: json === undefined ? '' : JSON.stringify(json), json });
-  const query = (what) => Object.fromEntries((what.url.split('?')[1] ?? '').split('&').filter(Boolean).map((one) => one.split('=').map(decodeURIComponent)));
-  let made = 0;
-  const routes = {
-    'GET /v1/oauth-token': () => reply(200, { type: 'oauth_token', scopes: ['boards:read', 'boards:write'], team: { id: '30744', name: 'Acme' }, user: { id: '1', name: 'Ada' } }),
-    'GET /v2/boards': (what) => reply(200, {
-      data: [{ id: MIRO_BOARD, name: 'Retro', description: 'Sprint 12', viewLink: `https://miro.com/app/board/${MIRO_BOARD}/`, owner: { name: 'Ada' }, team: { name: 'Acme' }, modifiedAt: '2026-12-01T10:00:00Z' }],
-      total: 1, size: 1, offset: Number(query(what).offset ?? 0),
-    }),
-    [`GET ${MIRO_PATH}`]: () => reply(200, { id: MIRO_BOARD, name: 'Retro', currentUserMembership: { role: 'editor' } }),
-    [`GET ${MIRO_PATH}/items`]: (what) => {
-      const asks = query(what);
-      if (asks.type === 'frame') return reply(200, { data: [miroItem('900', 'frame', { data: { title: 'Went well' } })], total: 1 });
-      if (asks.parent_item_id === '900') {
-        return reply(200, { data: [miroItem('11', 'sticky_note', { data: { content: '<p>child</p>' }, parent: { id: '900' }, position: { x: 150, y: 214, relativeTo: 'parent_top_left' }, geometry: { width: 199, height: 228 } })] });
-      }
-      if (asks.type === 'sticky_note') {
-        return reply(200, { data: [miroItem('10', 'sticky_note', { data: { content: '<p>Fast &amp; <em>calm</em></p><p>deploys</p>' }, parent: { id: '900' } })] });
-      }
-      if (asks.cursor === 'two') {
-        return reply(200, { data: [miroItem('12', 'card', { data: { title: '<p>Ship it</p>', description: '<p>by <strong>Friday</strong></p>' }, style: { cardTheme: '#2d9bf0' }, position: { x: 1000, y: 0 } })], total: 3 });
-      }
-      return reply(200, {
-        data: [
-          miroItem('10', 'sticky_note', { data: { content: '<p>Fast &amp; <em>calm</em></p><p>deploys</p>' }, style: { fillColor: 'light_yellow' }, parent: { id: '900' }, position: { x: 150.4, y: 214.7 } }),
-          miroItem('900', 'frame', { data: { title: 'Went well' }, position: { x: 0, y: 0 }, geometry: { width: 1000, height: 600 } }),
-        ],
-        total: 3,
-        cursor: 'two',
-      }, { 'X-RateLimit-Limit': '100000', 'X-RateLimit-Remaining': '99000', 'X-RateLimit-Reset': '1' });
-    },
-    [`GET ${MIRO_PATH}/items/10`]: () => reply(200, miroItem('10', 'sticky_note', { data: { content: '<p>Fast</p>' }, style: { fillColor: 'light_yellow' }, parent: { id: '900' } })),
-    [`GET ${MIRO_PATH}/items/12`]: () => reply(200, miroItem('12', 'card', { data: { title: 'Ship it' } })),
-    [`GET ${MIRO_PATH}/items/13`]: () => reply(200, miroItem('13', 'shape', { data: { content: 'box', shape: 'rectangle' } })),
-    [`GET ${MIRO_PATH}/items/900`]: () => reply(200, miroItem('900', 'frame', { data: { title: 'Went well' }, position: { x: 0, y: 0 }, geometry: { width: 1000, height: 600 } })),
-    [`GET ${MIRO_PATH}/connectors/77`]: () => reply(200, { id: '77', startItem: { id: '10' }, endItem: { id: '12' }, shape: 'curved', captions: [] }),
-    [`GET ${MIRO_PATH}/connectors`]: () => reply(200, { data: [{ id: '77', startItem: { id: '10' }, endItem: { id: '12' }, shape: 'curved', captions: [{ content: '<p>leads to</p>' }] }] }),
-    [`GET ${MIRO_PATH}/tags`]: () => reply(200, { data: [{ id: '5', title: 'Urgent', fillColor: 'red' }], total: 1 }),
-    [`POST ${MIRO_PATH}/tags`]: (what) => reply(201, { id: '6', title: what.body.title, fillColor: what.body.fillColor }),
-    [`POST ${MIRO_PATH}/items/10`]: () => reply(204),
-    [`POST ${MIRO_PATH}/frames`]: (what) => reply(201, miroItem('901', 'frame', { data: what.body.data, position: what.body.position, geometry: what.body.geometry })),
-    [`PATCH ${MIRO_PATH}/frames/900`]: (what) => reply(200, miroItem('900', 'frame', { position: what.body.position, geometry: what.body.geometry })),
-    [`POST ${MIRO_PATH}/items/bulk`]: (what) => reply(201, { data: what.body.map((one) => miroItem(String(1000 + made++), one.type, { data: one.data, position: one.position, geometry: { width: one.geometry.width, height: one.geometry.width * 228 / 199 }, parent: one.parent })) }),
-    [`POST ${MIRO_PATH}/sticky_notes`]: (what) => reply(201, miroItem('50', 'sticky_note', { data: what.body.data, style: what.body.style, position: what.body.position, parent: what.body.parent })),
-    [`PATCH ${MIRO_PATH}/sticky_notes/10`]: (what) => reply(200, miroItem('10', 'sticky_note', { data: what.body.data ?? { content: '<p>Fast</p>' }, style: what.body.style, position: what.body.position })),
-    [`DELETE ${MIRO_PATH}/connectors/77`]: () => reply(204),
-
-test('the tubealfred plugin declares what the server would accept', async () => {
-  const inspected = await inspect(shipped('tubealfred'));
-
-  assert.equal(inspected.id, 'tubealfred');
-  assert.deepEqual(validate(inspected), []);
-
-  /* A connection kind of its own: TubeAlfred's API, a transcript language, and a check. */
-  assert.equal(inspected.connectionTypes.length, 1);
-  const [kind] = inspected.connectionTypes;
-  assert.deepEqual([kind.name, kind.label, kind.defaultUrl, kind.checks], ['tubealfred', 'TubeAlfred', 'https://api.tubealfred.com', true]);
-  assert.deepEqual(kind.fields.map((field) => field.name), ['language']);
-  assert.ok(kind.guide.length <= 4000, `the guide is ${kind.guide.length} characters`);
-  assert.match(kind.guide, /youtube\.read/);
-  assert.match(kind.guide, /billing\.read/);
-
-  assert.deepEqual(inspected.parameters, []);
-  assert.deepEqual(inspected.permissions, []);
-  assert.deepEqual(inspected.capabilities, ['NETWORK_REQUEST']);
-
-  const surface = [
-    'search', 'hashtag', 'video', 'transcript', 'comments', 'replies', 'channel', 'channelTab',
-    'playlist', 'trending', 'related', 'resolve', 'usage',
-  ];
-  assert.deepEqual(inspected.functions.map((declared) => declared.name), surface);
-  assert.deepEqual(inspected.tools.map((declared) => declared.name), surface);
-  for (const declared of inspected.functions) {
-    assert.deepEqual([declared.params[0].name, declared.params[0].type], ['tubealfred', 'connection'], `${declared.name} takes TubeAlfred first`);
-    /* Read-only, said in every description, and nothing named as though it were not. */
-    assert.match(declared.description, /Reads only\.$/, `${declared.name} says it only reads`);
-    assert.doesNotMatch(declared.name, /post|create|update|delete|write|like|subscribe/i);
-  }
-  assert.deepEqual(inspected.skills.map((one) => one.id), ['tubealfred-youtube-research']);
-  /* An example in a skill is written the way a model emits it: JSON, never a signature - and it parses. */
-  const [skill] = inspected.skills;
-  assert.doesNotMatch(skill.content, /tubealfred_\w+\(/);
-  const examples = [...skill.content.matchAll(/tubealfred_(\w+) (\{.*\})/g)];
-  assert.ok(examples.length >= 3);
-  for (const [, name, json] of examples) {
-    assert.ok(surface.includes(name), `the skill's example calls ${name}, which is not a tool`);
-    assert.equal(JSON.parse(json).tubealfred, 5);
-  }
-});
-
-const TA_KEY = 'ta_live_Q7wErTy9uIoP4aSdFgHj';
-
-/** A TubeAlfred connection as the server hands one of the plugin's own kind across. */
-function tubeConnection(more = {}) {
-  return {
-    id: 5,
-    type: 'HTTP',
-    pluginType: 'tubealfred/tubealfred',
-    url: 'https://api.tubealfred.com',
-    authType: 'API_KEY',
-    secret: TA_KEY,
-    headers: { Authorization: TA_KEY },
-    fields: { language: '' },
-    ...more,
-  };
-}
-
-/** A transcript long enough to need windows. */
-const TA_SEGMENTS = Array.from({ length: 400 }, (_, index) => ({
-  text: `Line number ${index} of the talk, said plainly.`,
-  start_ms: String(index * 2000),
-  end_ms: String(index * 2000 + 2000),
-  start_time_text: `${Math.floor(index * 2 / 60)}:${String((index * 2) % 60).padStart(2, '0')}`,
-}));
-
-/**
- * TubeAlfred answering as its documentation shows - the envelope, the lists,
- * the flat error bodies - and remembering every request. Routed by method and
- * path without the query; the query is the test's to read.
- */
-function tubeAnswering(overrides = {}) {
-  const asked = [];
-  const ok = (data, headers = {}) => ({ status: 200, headers, body: JSON.stringify({ status: 'success', data }), json: { status: 'success', data } });
-  const video = (id, title) => ({
-    type: 'video', id, url: `https://www.youtube.com/watch?v=${id}`, title, description: 'A snippet.',
-    thumbnail: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
-    channel: { id: 'UCuAXFkgsw1L7xaCfnd5JJOw', title: 'Rick Astley', handle: '@RickAstleyYT', thumbnail: 'https://yt3.ggpht.com/x.jpg' },
-    view_count_text: '1.2M views', view_count_int: 1200000, published_time_text: '3 days ago', published_time: '2026-06-06T00:00:00Z',
-    length_text: '12:04', length_seconds: 724, badges: [],
-  });
-  const short = (id) => ({ type: 'short', id, url: `https://www.youtube.com/shorts/${id}`, title: `Short ${id}`, view_count_int: 4100000, description: '' });
-  const comment = (id, content) => ({
-    id, content, published_time_text: '3 weeks ago', published_time: '2026-05-08T00:00:00Z', reply_level: 0,
-    author: { name: 'Kevin', channel_id: 'UCKevin', is_verified: false, is_creator: id === 'Ugz2', avatar_url: 'https://yt3.ggpht.com/k.jpg' },
-    engagement: { likes: 1240, replies: 17 },
-  });
-  const routes = {
-    'GET /v1/youtube/search': (what) => ok({
-      videos: [video('a1B2c3D4e5F', 'How to Learn Anything')], channels: [{ id: 'UCExample', title: 'Everyday', handle: '@Everyday', subscriber_count_text: '300K subscribers' }],
-      playlists: [{ id: 'PLExample', title: 'How-To', video_count_text: '42 videos', url: 'https://www.youtube.com/playlist?list=PLExample' }],
-      shorts: [short('gH7jK9LmN2Q')], shelves: [], lives: [],
-      continuation_token: what.url.includes('continuation_token=') ? '' : 'EpcDEgxob3ctdG8tbGVhcm4GogD',
-    }),
-    'GET /v1/youtube/search/hashtag': () => ok({ videos: [video('h2J4k6L8m0N', '#howto tip')], channels: [], playlists: [], shorts: [], shelves: [], lives: [], continuation_token: 'EpcDEgjob3d0bw' }),
-    'GET /v1/youtube/video/dQw4w9WgXcQ': () => ok({
-      id: 'dQw4w9WgXcQ', type: 'video', title: 'Never Gonna Give You Up', description: 'The official video.',
-      comment_count_int: 2400000, like_count_int: 17000000, view_count_int: 1683420000, publish_date: '2009-10-25T00:00:00Z',
-      channel: { id: 'UCuAXFkgsw1L7xaCfnd5JJOw', url: 'https://www.youtube.com/channel/UCuAXFkgsw1L7xaCfnd5JJOw', handle: '@RickAstleyYT', title: 'Rick Astley' },
-      duration_ms: 213000, duration_formatted: '3:33', keywords: ['rick astley'],
-      transcript: TA_SEGMENTS, transcript_only_text: 'We are no strangers', watch_next_videos: [],
-    }),
-    'GET /v1/youtube/video/dQw4w9WgXcQ/enhanced': () => ok({
-      id: 'dQw4w9WgXcQ', title: 'Never Gonna Give You Up', description: 'x', view_count_int: 1, like_count_int: 2, comment_count_int: 3,
-      publish_date: '2009-10-25T00:00:00Z', channel: { id: 'UCuAXFkgsw1L7xaCfnd5JJOw', title: 'Rick Astley' }, duration_ms: 213000, duration_formatted: '3:33',
-      category: 'Music', category_id: '10', is_live: false, is_upcoming: false,
-      chapters: [{ title: 'Opening verse', start_ms: 0, end_ms: 35000 }], related_videos: [],
-    }),
-    'GET /v1/youtube/video/dQw4w9WgXcQ/transcript/fast': (what) => ok({
-      video_id: 'dQw4w9WgXcQ', type: 'video', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
-      language: what.url.includes('language=es') ? 'English' : 'English', language_code: 'en', is_auto_generated: false,
-      transcript: TA_SEGMENTS, transcript_only_text: TA_SEGMENTS.map((one) => one.text).join('\n'),
-      available_tracks: [{ language_code: 'en', language_name: 'English', kind: 'manual', is_translatable: true }],
-    }),
-    'GET /v1/youtube/video/dQw4w9WgXcQ/comments': () => ok({ comments: [comment('Ugx1', 'This song never gets old.'), comment('Ugz2', 'Thanks all!')], continuation_token: 'EkMSC2RRdzR3', total_fetched: 2 }),
-    'POST /v1/youtube/video/dQw4w9WgXcQ/comments/page': () => ok({ comments: [comment('Ugx3', 'Page two.')], continuation_token: '', total_fetched: 1 }),
-    'GET /v1/youtube/video/dQw4w9WgXcQ/comments/UgxKREW.B7N3x/replies': () => ok({ comments: [comment('UgxKREW.B7N3xR', 'Agreed.')], continuation_token: 'Eg0SC2RR', parent_comment_id: 'UgxKREW.B7N3x' }),
-    'POST /v1/youtube/video/dQw4w9WgXcQ/comments/UgxKREW.B7N3x/replies/page': () => ok({ comments: [], parent_comment_id: 'UgxKREW.B7N3x' }),
-    'GET /v1/youtube/video/dQw4w9WgXcQ/related': () => ok({ related_videos: [{ id: 'oHg5SJYRHA0', title: 'Together Forever', channel: { id: 'UCuAXFkgsw1L7xaCfnd5JJOw', title: 'Rick Astley' }, view_count_int: 1200000, duration_text: '3:33' }], continuation_token: 'EoYDEgty' }),
-    'GET /v1/youtube/channel/%40mkbhd': () => ok({
-      channel_id: 'UCBJycsmduvYEL83R_U4JriQ', channel: 'Marques Brownlee', name: 'Marques Brownlee', description: 'Quality Tech Videos.',
-      subscriber_count_int: 19500000, video_count_int: 1700, view_count_int: 3800000000, joined_date_text: 'Joined Mar 21, 2008',
-      links: ['https://mkbhd.com'], country: 'US', email: null,
-    }),
-    'GET /v1/youtube/channel/%40mkbhd/about': () => ok({
-      channel_id: 'UCBJycsmduvYEL83R_U4JriQ', name: 'Marques Brownlee', description: 'Quality Tech Videos.', country: 'United States',
-      joined_date: 'Mar 21, 2008', total_views_int: 3800000000, video_count_int: 1700, subscriber_count_int: 19500000,
-      links: [{ title: 'Website', url: 'https://mkbhd.com', favicon: 'https://www.google.com/s2/favicons?domain=mkbhd.com' }], is_family_safe: true,
-    }),
-    'GET /v1/youtube/channel/%40mkbhd/videos': () => ok({ videos: [video('h1lJrUFRwsk', 'Reviewing The Last Folding Phone')], continuation_token: '4qmFsgKK' }),
-    'GET /v1/youtube/channel/%40mkbhd/shorts': () => ok({ success: true, videos: [], channels: [], playlists: [], shorts: [short('YXxz9LkpAEM')], shelves: [], lives: [], continuation_token: '4qmFsgKKs' }),
-    'GET /v1/youtube/channel/%40mkbhd/streams': () => ok({ videos: [video('LiveLiveL1v', 'Live Q&A')] }),
-    'GET /v1/youtube/channel/%40mkbhd/playlists': () => ok({ playlists: [{ id: 'PLBsP89CPrMeNJ_OZTMpyDuBe2bZzL5J9p', title: 'The MKBHD Studio', video_count: 14, url: 'https://www.youtube.com/playlist?list=PLBsP89CPrMeNJ_OZTMpyDuBe2bZzL5J9p' }], continuation_token: '' }),
-    'GET /v1/youtube/channel/%40mkbhd/community': () => ok({
-      posts: [{ id: 'UgkxPost', content: 'New video drops tomorrow.', published_time_text: '5 days ago', like_count: 32100, comment_count: 1820, author: { name: 'Marques Brownlee' }, attachments: [] }],
-      continuation_token: '4qmFsgKKc', has_community_tab: true,
-    }),
-    'GET /v1/youtube/playlist/PLBsP89CPrMeNJ_OZTMpyDuBe2bZzL5J9p': () => ok({
-      id: 'PLBsP89CPrMeNJ_OZTMpyDuBe2bZzL5J9p', title: 'The MKBHD Studio', description: 'Behind the scenes.', video_count: 14, view_count: '1.2M views',
-      author: { name: 'Marques Brownlee', channel_id: 'UCBJycsmduvYEL83R_U4JriQ' },
-      videos: [{ id: 'Q2L9wWcDdBI', title: 'How I Built My Studio', channel: { id: 'UCBJycsmduvYEL83R_U4JriQ', title: 'Marques Brownlee' }, duration_text: '14:21', duration_seconds: 861, index: 1 }],
-      continuation_token: '4qmFsgKKp',
-    }),
-    'GET /v1/youtube/trending': () => ok({ videos: [{ id: 'trendVideo1', title: 'The Future of Creator Tools', view_count_int: 1200000, duration_text: '3:33' }], categories: ['Now', 'Music'] }),
-    'GET /v1/youtube/trending/shorts': () => ok({ success: true, shorts: [{ id: 'trendShort1', url: 'https://www.youtube.com/watch?v=trendShort1', title: 'A workflow in 45 seconds', view_count_int: 4100000, publish_date: '2026-06-06T00:00:00Z', duration_formatted: '0:45' }] }),
-    'GET /v1/youtube/utility/resolve': () => ok({ original_url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', type: 'video', video_id: 'dQw4w9WgXcQ', canonical_url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', is_short: false, is_live: false }),
-    'GET /v1/billing/usage': () => ok(
-      { credits_remaining: 41, plan: 'free', period: { used: 9 }, api_key: TA_KEY, keys: [{ token: 'x' }] },
-      { 'X-RateLimit-Limit': '60', 'X-RateLimit-Remaining': '58' },
-    ),
     ...overrides,
   };
   return {
@@ -8400,17 +8136,6 @@ function tubeAnswering(overrides = {}) {
       const path = bare.replace(/^https:\/\/api\.figma\.com/, '');
       const route = routes[`${what.method} ${path}`];
       if (route === undefined) return reply(404, { status: 404, err: 'Not found' });
-
-      const path = what.url.split('?')[0].replace(/^https:\/\/api\.miro\.com/, '');
-      const route = routes[`${what.method} ${path}`];
-      if (route === undefined) return reply(404, { type: 'error', status: 404, code: 'notFound', message: `nothing at ${what.method} ${path}` });
-
-      const path = bare.replace(/^https:\/\/api\.tubealfred\.com/, '');
-      const route = routes[`${what.method} ${path}`];
-      if (route === undefined) {
-        const body = { error: 'Not Found', message: 'Video not found or unavailable.', code: 'YOUTUBE_VIDEO_NOT_FOUND', statusCode: 404, correlationId: 'req_01JY' };
-        return { status: 404, headers: {}, body: JSON.stringify(body), json: body };
-      }
       return route(what);
     },
   };
@@ -8420,16 +8145,6 @@ async function figmaPlugin() {
   const url = new URL('../../plugins/figma/figma.js', import.meta.url);
   const { default: Figma } = await import(url.href);
   const plugin = Object.create(Figma.prototype);
-
-async function miroPlugin() {
-  const url = new URL('../../plugins/miro/miro.js', import.meta.url);
-  const { default: Miro } = await import(url.href);
-  const plugin = Object.create(Miro.prototype);
-
-async function tubePlugin() {
-  const url = new URL('../../plugins/tubealfred/tubealfred.js', import.meta.url);
-  const { default: TubeAlfred } = await import(url.href);
-  const plugin = Object.create(TubeAlfred.prototype);
   const functions = plugin.functions();
   return { plugin, call: (name) => functions.find((one) => one.name === name) };
 }
@@ -8715,6 +8430,144 @@ test('figma says a 429 with its wait, and a refusal in words', async () => {
   const bad = withFigma(figmaAnswering({ 'GET /v1/me': () => ({ status: 403, headers: {}, json: { status: 403, err: 'Invalid token' } }) }), () => check(figmaConnection()));
   assert.equal(bad.ok, false);
   assert.match(bad.message, /token is wrong, expired or revoked/);
+});
+
+test('the miro plugin declares what the server would accept', async () => {
+  const inspected = await inspect(shipped('miro'));
+
+  assert.equal(inspected.id, 'miro');
+  assert.deepEqual(validate(inspected), []);
+
+  /* A connection kind of its own: Miro's API by default, the default board, the team and the switch. */
+  assert.equal(inspected.connectionTypes.length, 1);
+  const [kind] = inspected.connectionTypes;
+  assert.deepEqual([kind.name, kind.label, kind.defaultUrl, kind.checks], ['miro', 'Miro', 'https://api.miro.com', true]);
+  assert.deepEqual(kind.fields.map((field) => field.name), ['defaultBoard', 'teamId', 'allowChanges']);
+  assert.ok(kind.guide.length <= 4000, `the guide is ${kind.guide.length} characters`);
+  assert.match(kind.guide, /boards:read/);
+  assert.match(kind.guide, /api\.miro\.com/);
+
+  assert.deepEqual(inspected.permissions, []);
+  assert.deepEqual(inspected.capabilities, ['NETWORK_REQUEST']);
+
+  const reads = ['listBoards', 'getBoard', 'listItems', 'getItem', 'listFrameItems', 'listConnectors', 'listTags', 'listBoardMembers'];
+  const changes = [
+    'createStickyNote', 'createStickyNotes', 'createText', 'createShape', 'createCard', 'createFrame', 'createConnector',
+    'updateItem', 'deleteItem', 'tagItem', 'untagItem', 'createBoard', 'copyBoard',
+  ];
+  assert.deepEqual(inspected.functions.map((declared) => declared.name), [...reads, ...changes]);
+  /* Each a tool of its own, so each is granted to an agent on its own. */
+  assert.deepEqual(inspected.tools.map((declared) => declared.name), [...reads, ...changes]);
+  for (const declared of inspected.functions) {
+    assert.deepEqual([declared.params[0].name, declared.params[0].type], ['miro', 'connection'], `${declared.name} takes Miro first`);
+    if (changes.includes(declared.name)) {
+      assert.match(declared.description, /a (destructive )?change, which the connection must allow/, `${declared.name} says it changes`);
+    } else {
+      assert.match(declared.description, /Reads only\.$/, `${declared.name} says it only reads`);
+    }
+  }
+  assert.equal(inspected.skills.length, 1);
+});
+
+const MIRO_BOARD = 'uXjVO1234ab=';
+const MIRO_PATH = `/v2/boards/${MIRO_BOARD}`;
+
+/** A Miro connection as the server hands one over. */
+function miroConnection(fields = {}) {
+  return {
+    id: 9,
+    type: 'HTTP',
+    pluginType: 'miro/miro',
+    url: 'https://api.miro.com',
+    authType: 'API_KEY',
+    secret: 'eyJmiro-t0ken',
+    headers: { Authorization: 'eyJmiro-t0ken' },
+    fields: { defaultBoard: '', ...fields },
+  };
+}
+
+const miroItem = (id, type, extra = {}) => ({
+  id,
+  type,
+  data: {},
+  position: { x: 0, y: 0, origin: 'center', relativeTo: 'canvas_center' },
+  geometry: { width: 200, height: 200 },
+  ...extra,
+});
+
+/**
+ * Miro's API, answering as it does and remembering every request: routed by
+ * method and path without the query, which is the test's to read.
+ */
+function miroAnswering(overrides = {}) {
+  const asked = [];
+  const reply = (status, json, headers = {}) => ({ status, headers, body: json === undefined ? '' : JSON.stringify(json), json });
+  const query = (what) => Object.fromEntries((what.url.split('?')[1] ?? '').split('&').filter(Boolean).map((one) => one.split('=').map(decodeURIComponent)));
+  let made = 0;
+  const routes = {
+    'GET /v1/oauth-token': () => reply(200, { type: 'oauth_token', scopes: ['boards:read', 'boards:write'], team: { id: '30744', name: 'Acme' }, user: { id: '1', name: 'Ada' } }),
+    'GET /v2/boards': (what) => reply(200, {
+      data: [{ id: MIRO_BOARD, name: 'Retro', description: 'Sprint 12', viewLink: `https://miro.com/app/board/${MIRO_BOARD}/`, owner: { name: 'Ada' }, team: { name: 'Acme' }, modifiedAt: '2026-12-01T10:00:00Z' }],
+      total: 1, size: 1, offset: Number(query(what).offset ?? 0),
+    }),
+    [`GET ${MIRO_PATH}`]: () => reply(200, { id: MIRO_BOARD, name: 'Retro', currentUserMembership: { role: 'editor' } }),
+    [`GET ${MIRO_PATH}/items`]: (what) => {
+      const asks = query(what);
+      if (asks.type === 'frame') return reply(200, { data: [miroItem('900', 'frame', { data: { title: 'Went well' } })], total: 1 });
+      if (asks.parent_item_id === '900') {
+        return reply(200, { data: [miroItem('11', 'sticky_note', { data: { content: '<p>child</p>' }, parent: { id: '900' }, position: { x: 150, y: 214, relativeTo: 'parent_top_left' }, geometry: { width: 199, height: 228 } })] });
+      }
+      if (asks.type === 'sticky_note') {
+        return reply(200, { data: [miroItem('10', 'sticky_note', { data: { content: '<p>Fast &amp; <em>calm</em></p><p>deploys</p>' }, parent: { id: '900' } })] });
+      }
+      if (asks.cursor === 'two') {
+        return reply(200, { data: [miroItem('12', 'card', { data: { title: '<p>Ship it</p>', description: '<p>by <strong>Friday</strong></p>' }, style: { cardTheme: '#2d9bf0' }, position: { x: 1000, y: 0 } })], total: 3 });
+      }
+      return reply(200, {
+        data: [
+          miroItem('10', 'sticky_note', { data: { content: '<p>Fast &amp; <em>calm</em></p><p>deploys</p>' }, style: { fillColor: 'light_yellow' }, parent: { id: '900' }, position: { x: 150.4, y: 214.7 } }),
+          miroItem('900', 'frame', { data: { title: 'Went well' }, position: { x: 0, y: 0 }, geometry: { width: 1000, height: 600 } }),
+        ],
+        total: 3,
+        cursor: 'two',
+      }, { 'X-RateLimit-Limit': '100000', 'X-RateLimit-Remaining': '99000', 'X-RateLimit-Reset': '1' });
+    },
+    [`GET ${MIRO_PATH}/items/10`]: () => reply(200, miroItem('10', 'sticky_note', { data: { content: '<p>Fast</p>' }, style: { fillColor: 'light_yellow' }, parent: { id: '900' } })),
+    [`GET ${MIRO_PATH}/items/12`]: () => reply(200, miroItem('12', 'card', { data: { title: 'Ship it' } })),
+    [`GET ${MIRO_PATH}/items/13`]: () => reply(200, miroItem('13', 'shape', { data: { content: 'box', shape: 'rectangle' } })),
+    [`GET ${MIRO_PATH}/items/900`]: () => reply(200, miroItem('900', 'frame', { data: { title: 'Went well' }, position: { x: 0, y: 0 }, geometry: { width: 1000, height: 600 } })),
+    [`GET ${MIRO_PATH}/connectors/77`]: () => reply(200, { id: '77', startItem: { id: '10' }, endItem: { id: '12' }, shape: 'curved', captions: [] }),
+    [`GET ${MIRO_PATH}/connectors`]: () => reply(200, { data: [{ id: '77', startItem: { id: '10' }, endItem: { id: '12' }, shape: 'curved', captions: [{ content: '<p>leads to</p>' }] }] }),
+    [`GET ${MIRO_PATH}/tags`]: () => reply(200, { data: [{ id: '5', title: 'Urgent', fillColor: 'red' }], total: 1 }),
+    [`POST ${MIRO_PATH}/tags`]: (what) => reply(201, { id: '6', title: what.body.title, fillColor: what.body.fillColor }),
+    [`POST ${MIRO_PATH}/items/10`]: () => reply(204),
+    [`POST ${MIRO_PATH}/frames`]: (what) => reply(201, miroItem('901', 'frame', { data: what.body.data, position: what.body.position, geometry: what.body.geometry })),
+    [`PATCH ${MIRO_PATH}/frames/900`]: (what) => reply(200, miroItem('900', 'frame', { position: what.body.position, geometry: what.body.geometry })),
+    [`POST ${MIRO_PATH}/items/bulk`]: (what) => reply(201, { data: what.body.map((one) => miroItem(String(1000 + made++), one.type, { data: one.data, position: one.position, geometry: { width: one.geometry.width, height: one.geometry.width * 228 / 199 }, parent: one.parent })) }),
+    [`POST ${MIRO_PATH}/sticky_notes`]: (what) => reply(201, miroItem('50', 'sticky_note', { data: what.body.data, style: what.body.style, position: what.body.position, parent: what.body.parent })),
+    [`PATCH ${MIRO_PATH}/sticky_notes/10`]: (what) => reply(200, miroItem('10', 'sticky_note', { data: what.body.data ?? { content: '<p>Fast</p>' }, style: what.body.style, position: what.body.position })),
+    [`DELETE ${MIRO_PATH}/connectors/77`]: () => reply(204),
+    ...overrides,
+  };
+  return {
+    asked,
+    request: (what) => {
+      asked.push(what);
+      const path = what.url.split('?')[0].replace(/^https:\/\/api\.miro\.com/, '');
+      const route = routes[`${what.method} ${path}`];
+      if (route === undefined) return reply(404, { type: 'error', status: 404, code: 'notFound', message: `nothing at ${what.method} ${path}` });
+      return route(what);
+    },
+  };
+}
+
+async function miroPlugin() {
+  const url = new URL('../../plugins/miro/miro.js', import.meta.url);
+  const { default: Miro } = await import(url.href);
+  const plugin = Object.create(Miro.prototype);
+  const functions = plugin.functions();
+  return { plugin, call: (name) => functions.find((one) => one.name === name) };
+}
 
 /** Runs `body` with Miro answering through `fake`, the real door put back after. */
 function withMiro(fake, body) {
@@ -9004,6 +8857,7 @@ test('miro tags, updates and deletes the way each kind of item takes it', async 
   assert.equal(deleting.asked.at(-1).method, 'DELETE');
   assert.equal(deleting.asked.at(-1).url, `https://api.miro.com${MIRO_PATH}/connectors/77`);
   assert.deepEqual([deleted.deleted.type, deleted.deleted.from, deleted.deleted.to], ['connector', '10', '12']);
+});
 
 /*
  * Go. Pure computation, so every test below drives the real rules and the
@@ -9466,6 +9320,185 @@ test('go: the skill shows every call the way a model sends it', async () => {
     assert.ok(tools.has(name), `${name} is not a tool`);
     assert.doesNotThrow(() => JSON.parse(args.replace(/\s+/g, ' ')), `${name} with ${args}`);
   }
+});
+
+test('the tubealfred plugin declares what the server would accept', async () => {
+  const inspected = await inspect(shipped('tubealfred'));
+
+  assert.equal(inspected.id, 'tubealfred');
+  assert.deepEqual(validate(inspected), []);
+
+  /* A connection kind of its own: TubeAlfred's API, a transcript language, and a check. */
+  assert.equal(inspected.connectionTypes.length, 1);
+  const [kind] = inspected.connectionTypes;
+  assert.deepEqual([kind.name, kind.label, kind.defaultUrl, kind.checks], ['tubealfred', 'TubeAlfred', 'https://api.tubealfred.com', true]);
+  assert.deepEqual(kind.fields.map((field) => field.name), ['language']);
+  assert.ok(kind.guide.length <= 4000, `the guide is ${kind.guide.length} characters`);
+  assert.match(kind.guide, /youtube\.read/);
+  assert.match(kind.guide, /billing\.read/);
+
+  assert.deepEqual(inspected.parameters, []);
+  assert.deepEqual(inspected.permissions, []);
+  assert.deepEqual(inspected.capabilities, ['NETWORK_REQUEST']);
+
+  const surface = [
+    'search', 'hashtag', 'video', 'transcript', 'comments', 'replies', 'channel', 'channelTab',
+    'playlist', 'trending', 'related', 'resolve', 'usage',
+  ];
+  assert.deepEqual(inspected.functions.map((declared) => declared.name), surface);
+  assert.deepEqual(inspected.tools.map((declared) => declared.name), surface);
+  for (const declared of inspected.functions) {
+    assert.deepEqual([declared.params[0].name, declared.params[0].type], ['tubealfred', 'connection'], `${declared.name} takes TubeAlfred first`);
+    /* Read-only, said in every description, and nothing named as though it were not. */
+    assert.match(declared.description, /Reads only\.$/, `${declared.name} says it only reads`);
+    assert.doesNotMatch(declared.name, /post|create|update|delete|write|like|subscribe/i);
+  }
+  assert.deepEqual(inspected.skills.map((one) => one.id), ['tubealfred-youtube-research']);
+  /* An example in a skill is written the way a model emits it: JSON, never a signature - and it parses. */
+  const [skill] = inspected.skills;
+  assert.doesNotMatch(skill.content, /tubealfred_\w+\(/);
+  const examples = [...skill.content.matchAll(/tubealfred_(\w+) (\{.*\})/g)];
+  assert.ok(examples.length >= 3);
+  for (const [, name, json] of examples) {
+    assert.ok(surface.includes(name), `the skill's example calls ${name}, which is not a tool`);
+    assert.equal(JSON.parse(json).tubealfred, 5);
+  }
+});
+
+const TA_KEY = 'ta_live_Q7wErTy9uIoP4aSdFgHj';
+
+/** A TubeAlfred connection as the server hands one of the plugin's own kind across. */
+function tubeConnection(more = {}) {
+  return {
+    id: 5,
+    type: 'HTTP',
+    pluginType: 'tubealfred/tubealfred',
+    url: 'https://api.tubealfred.com',
+    authType: 'API_KEY',
+    secret: TA_KEY,
+    headers: { Authorization: TA_KEY },
+    fields: { language: '' },
+    ...more,
+  };
+}
+
+/** A transcript long enough to need windows. */
+const TA_SEGMENTS = Array.from({ length: 400 }, (_, index) => ({
+  text: `Line number ${index} of the talk, said plainly.`,
+  start_ms: String(index * 2000),
+  end_ms: String(index * 2000 + 2000),
+  start_time_text: `${Math.floor(index * 2 / 60)}:${String((index * 2) % 60).padStart(2, '0')}`,
+}));
+
+/**
+ * TubeAlfred answering as its documentation shows - the envelope, the lists,
+ * the flat error bodies - and remembering every request. Routed by method and
+ * path without the query; the query is the test's to read.
+ */
+function tubeAnswering(overrides = {}) {
+  const asked = [];
+  const ok = (data, headers = {}) => ({ status: 200, headers, body: JSON.stringify({ status: 'success', data }), json: { status: 'success', data } });
+  const video = (id, title) => ({
+    type: 'video', id, url: `https://www.youtube.com/watch?v=${id}`, title, description: 'A snippet.',
+    thumbnail: `https://i.ytimg.com/vi/${id}/hqdefault.jpg`,
+    channel: { id: 'UCuAXFkgsw1L7xaCfnd5JJOw', title: 'Rick Astley', handle: '@RickAstleyYT', thumbnail: 'https://yt3.ggpht.com/x.jpg' },
+    view_count_text: '1.2M views', view_count_int: 1200000, published_time_text: '3 days ago', published_time: '2026-06-06T00:00:00Z',
+    length_text: '12:04', length_seconds: 724, badges: [],
+  });
+  const short = (id) => ({ type: 'short', id, url: `https://www.youtube.com/shorts/${id}`, title: `Short ${id}`, view_count_int: 4100000, description: '' });
+  const comment = (id, content) => ({
+    id, content, published_time_text: '3 weeks ago', published_time: '2026-05-08T00:00:00Z', reply_level: 0,
+    author: { name: 'Kevin', channel_id: 'UCKevin', is_verified: false, is_creator: id === 'Ugz2', avatar_url: 'https://yt3.ggpht.com/k.jpg' },
+    engagement: { likes: 1240, replies: 17 },
+  });
+  const routes = {
+    'GET /v1/youtube/search': (what) => ok({
+      videos: [video('a1B2c3D4e5F', 'How to Learn Anything')], channels: [{ id: 'UCExample', title: 'Everyday', handle: '@Everyday', subscriber_count_text: '300K subscribers' }],
+      playlists: [{ id: 'PLExample', title: 'How-To', video_count_text: '42 videos', url: 'https://www.youtube.com/playlist?list=PLExample' }],
+      shorts: [short('gH7jK9LmN2Q')], shelves: [], lives: [],
+      continuation_token: what.url.includes('continuation_token=') ? '' : 'EpcDEgxob3ctdG8tbGVhcm4GogD',
+    }),
+    'GET /v1/youtube/search/hashtag': () => ok({ videos: [video('h2J4k6L8m0N', '#howto tip')], channels: [], playlists: [], shorts: [], shelves: [], lives: [], continuation_token: 'EpcDEgjob3d0bw' }),
+    'GET /v1/youtube/video/dQw4w9WgXcQ': () => ok({
+      id: 'dQw4w9WgXcQ', type: 'video', title: 'Never Gonna Give You Up', description: 'The official video.',
+      comment_count_int: 2400000, like_count_int: 17000000, view_count_int: 1683420000, publish_date: '2009-10-25T00:00:00Z',
+      channel: { id: 'UCuAXFkgsw1L7xaCfnd5JJOw', url: 'https://www.youtube.com/channel/UCuAXFkgsw1L7xaCfnd5JJOw', handle: '@RickAstleyYT', title: 'Rick Astley' },
+      duration_ms: 213000, duration_formatted: '3:33', keywords: ['rick astley'],
+      transcript: TA_SEGMENTS, transcript_only_text: 'We are no strangers', watch_next_videos: [],
+    }),
+    'GET /v1/youtube/video/dQw4w9WgXcQ/enhanced': () => ok({
+      id: 'dQw4w9WgXcQ', title: 'Never Gonna Give You Up', description: 'x', view_count_int: 1, like_count_int: 2, comment_count_int: 3,
+      publish_date: '2009-10-25T00:00:00Z', channel: { id: 'UCuAXFkgsw1L7xaCfnd5JJOw', title: 'Rick Astley' }, duration_ms: 213000, duration_formatted: '3:33',
+      category: 'Music', category_id: '10', is_live: false, is_upcoming: false,
+      chapters: [{ title: 'Opening verse', start_ms: 0, end_ms: 35000 }], related_videos: [],
+    }),
+    'GET /v1/youtube/video/dQw4w9WgXcQ/transcript/fast': (what) => ok({
+      video_id: 'dQw4w9WgXcQ', type: 'video', url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+      language: what.url.includes('language=es') ? 'English' : 'English', language_code: 'en', is_auto_generated: false,
+      transcript: TA_SEGMENTS, transcript_only_text: TA_SEGMENTS.map((one) => one.text).join('\n'),
+      available_tracks: [{ language_code: 'en', language_name: 'English', kind: 'manual', is_translatable: true }],
+    }),
+    'GET /v1/youtube/video/dQw4w9WgXcQ/comments': () => ok({ comments: [comment('Ugx1', 'This song never gets old.'), comment('Ugz2', 'Thanks all!')], continuation_token: 'EkMSC2RRdzR3', total_fetched: 2 }),
+    'POST /v1/youtube/video/dQw4w9WgXcQ/comments/page': () => ok({ comments: [comment('Ugx3', 'Page two.')], continuation_token: '', total_fetched: 1 }),
+    'GET /v1/youtube/video/dQw4w9WgXcQ/comments/UgxKREW.B7N3x/replies': () => ok({ comments: [comment('UgxKREW.B7N3xR', 'Agreed.')], continuation_token: 'Eg0SC2RR', parent_comment_id: 'UgxKREW.B7N3x' }),
+    'POST /v1/youtube/video/dQw4w9WgXcQ/comments/UgxKREW.B7N3x/replies/page': () => ok({ comments: [], parent_comment_id: 'UgxKREW.B7N3x' }),
+    'GET /v1/youtube/video/dQw4w9WgXcQ/related': () => ok({ related_videos: [{ id: 'oHg5SJYRHA0', title: 'Together Forever', channel: { id: 'UCuAXFkgsw1L7xaCfnd5JJOw', title: 'Rick Astley' }, view_count_int: 1200000, duration_text: '3:33' }], continuation_token: 'EoYDEgty' }),
+    'GET /v1/youtube/channel/%40mkbhd': () => ok({
+      channel_id: 'UCBJycsmduvYEL83R_U4JriQ', channel: 'Marques Brownlee', name: 'Marques Brownlee', description: 'Quality Tech Videos.',
+      subscriber_count_int: 19500000, video_count_int: 1700, view_count_int: 3800000000, joined_date_text: 'Joined Mar 21, 2008',
+      links: ['https://mkbhd.com'], country: 'US', email: null,
+    }),
+    'GET /v1/youtube/channel/%40mkbhd/about': () => ok({
+      channel_id: 'UCBJycsmduvYEL83R_U4JriQ', name: 'Marques Brownlee', description: 'Quality Tech Videos.', country: 'United States',
+      joined_date: 'Mar 21, 2008', total_views_int: 3800000000, video_count_int: 1700, subscriber_count_int: 19500000,
+      links: [{ title: 'Website', url: 'https://mkbhd.com', favicon: 'https://www.google.com/s2/favicons?domain=mkbhd.com' }], is_family_safe: true,
+    }),
+    'GET /v1/youtube/channel/%40mkbhd/videos': () => ok({ videos: [video('h1lJrUFRwsk', 'Reviewing The Last Folding Phone')], continuation_token: '4qmFsgKK' }),
+    'GET /v1/youtube/channel/%40mkbhd/shorts': () => ok({ success: true, videos: [], channels: [], playlists: [], shorts: [short('YXxz9LkpAEM')], shelves: [], lives: [], continuation_token: '4qmFsgKKs' }),
+    'GET /v1/youtube/channel/%40mkbhd/streams': () => ok({ videos: [video('LiveLiveL1v', 'Live Q&A')] }),
+    'GET /v1/youtube/channel/%40mkbhd/playlists': () => ok({ playlists: [{ id: 'PLBsP89CPrMeNJ_OZTMpyDuBe2bZzL5J9p', title: 'The MKBHD Studio', video_count: 14, url: 'https://www.youtube.com/playlist?list=PLBsP89CPrMeNJ_OZTMpyDuBe2bZzL5J9p' }], continuation_token: '' }),
+    'GET /v1/youtube/channel/%40mkbhd/community': () => ok({
+      posts: [{ id: 'UgkxPost', content: 'New video drops tomorrow.', published_time_text: '5 days ago', like_count: 32100, comment_count: 1820, author: { name: 'Marques Brownlee' }, attachments: [] }],
+      continuation_token: '4qmFsgKKc', has_community_tab: true,
+    }),
+    'GET /v1/youtube/playlist/PLBsP89CPrMeNJ_OZTMpyDuBe2bZzL5J9p': () => ok({
+      id: 'PLBsP89CPrMeNJ_OZTMpyDuBe2bZzL5J9p', title: 'The MKBHD Studio', description: 'Behind the scenes.', video_count: 14, view_count: '1.2M views',
+      author: { name: 'Marques Brownlee', channel_id: 'UCBJycsmduvYEL83R_U4JriQ' },
+      videos: [{ id: 'Q2L9wWcDdBI', title: 'How I Built My Studio', channel: { id: 'UCBJycsmduvYEL83R_U4JriQ', title: 'Marques Brownlee' }, duration_text: '14:21', duration_seconds: 861, index: 1 }],
+      continuation_token: '4qmFsgKKp',
+    }),
+    'GET /v1/youtube/trending': () => ok({ videos: [{ id: 'trendVideo1', title: 'The Future of Creator Tools', view_count_int: 1200000, duration_text: '3:33' }], categories: ['Now', 'Music'] }),
+    'GET /v1/youtube/trending/shorts': () => ok({ success: true, shorts: [{ id: 'trendShort1', url: 'https://www.youtube.com/watch?v=trendShort1', title: 'A workflow in 45 seconds', view_count_int: 4100000, publish_date: '2026-06-06T00:00:00Z', duration_formatted: '0:45' }] }),
+    'GET /v1/youtube/utility/resolve': () => ok({ original_url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', type: 'video', video_id: 'dQw4w9WgXcQ', canonical_url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ', is_short: false, is_live: false }),
+    'GET /v1/billing/usage': () => ok(
+      { credits_remaining: 41, plan: 'free', period: { used: 9 }, api_key: TA_KEY, keys: [{ token: 'x' }] },
+      { 'X-RateLimit-Limit': '60', 'X-RateLimit-Remaining': '58' },
+    ),
+    ...overrides,
+  };
+  return {
+    asked,
+    request: (what) => {
+      asked.push(what);
+      const bare = what.url.split('?')[0];
+      const path = bare.replace(/^https:\/\/api\.tubealfred\.com/, '');
+      const route = routes[`${what.method} ${path}`];
+      if (route === undefined) {
+        const body = { error: 'Not Found', message: 'Video not found or unavailable.', code: 'YOUTUBE_VIDEO_NOT_FOUND', statusCode: 404, correlationId: 'req_01JY' };
+        return { status: 404, headers: {}, body: JSON.stringify(body), json: body };
+      }
+      return route(what);
+    },
+  };
+}
+
+async function tubePlugin() {
+  const url = new URL('../../plugins/tubealfred/tubealfred.js', import.meta.url);
+  const { default: TubeAlfred } = await import(url.href);
+  const plugin = Object.create(TubeAlfred.prototype);
+  const functions = plugin.functions();
+  return { plugin, call: (name) => functions.find((one) => one.name === name) };
+}
 
 /** Runs `body` with TubeAlfred faked, and puts the real door back whatever happens. */
 function withTube(fake, body) {
