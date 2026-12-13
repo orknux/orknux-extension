@@ -873,7 +873,14 @@ function settle(game) {
     game.over = { result: game.result, winner: winnerOf(game.result), reason };
     return;
   }
-  if (legal.length === 0) {
+  // A position set up with one side already bare: the side to move may still have moves, but the game is won.
+  if (!game.board.some((piece) => piece * -side > 0)) {
+    game.over = {
+      result: resultText(v, side),
+      winner: side,
+      reason: `${title(sideName(-side))} has no pieces left`,
+    };
+  } else if (legal.length === 0) {
     game.over = {
       result: resultText(v, -side),
       winner: -side,

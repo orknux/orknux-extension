@@ -747,3 +747,9 @@ test('red is the dark side, and a position loaded with nobody named leaves the m
   assert.equal(loaded.engine, 'white');
   assert.match(loaded.next, /person's turn/);
 });
+
+test('a position where one side has no pieces is a game already won', () => {
+  const bare = play.load_pdn('W:W30:B', '', '', 0);
+  assert.equal(bare.status, 'over');
+  assert.match(JSON.stringify(bare), /no pieces left/);
+});
