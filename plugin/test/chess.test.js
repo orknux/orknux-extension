@@ -520,8 +520,9 @@ test('a game is played through the tools, kept in the conversation between calls
 test('the kept game is played back from its own moves, and a long one leaves the engine less to spend', () => {
   const { call, kept, restore } = conversation();
   try {
-    call('new_game', 'white', 10, '');
-    for (const move of ['e4', 'e5', 'Nf3', 'Nc6', 'Bb5', 'a6', 'Ba4', 'Nf6', 'O-O', 'Be7']) call('move', move, '');
+    /* Two people's game, so one call plays both sides. */
+    call('move', 'e4', '[White "Ann"]\n[Black "Bob"]\n\n*');
+    for (const move of ['e5', 'Nf3', 'Nc6', 'Bb5', 'a6', 'Ba4', 'Nf6', 'O-O', 'Be7']) call('move', move, '');
     const record = JSON.parse(kept.get('chess.game').json);
     assert.equal(record.uci, 'e2e4 e7e5 g1f3 b8c6 f1b5 a7a6 b5a4 g8f6 e1g1 f8e7');
     assert.equal(record.sans[8], 'O-O');
@@ -680,4 +681,75 @@ test('a raised statement limit lets the engine look further, and a default one c
   const plain = run({});
   assert.equal(run({ statementLimit: 10000000 }).nodes, plain.nodes);
   assert.ok(run({ statementLimit: 30000000 }).nodes > plain.nodes * 2);
+});
+
+test('a FEN with a move number past what a short holds is read, and a move made and unmade keeps it', () => {
+  for (const [fen, want] of [
+    ['4k3/8/8/8/8/8/8/4K2R b K - 40000 40000', '4k3/8/8/8/8/8/8/4K2R b K - 40000 40000'],
+    ['4k3/8/8/8/8/8/8/4K2R w K - 99999999999 99999999999', '4k3/8/8/8/8/8/8/4K2R w K - 1000000 1000000'],
+  ]) {
+    const position = chess.fromFen(fen);
+    assert.equal(chess.toFen(position), want);
+    const [first] = chess.legalMoves(position);
+    chess.make(position, first);
+    chess.unmake(position);
+    assert.equal(chess.toFen(position), want);
+  }
+});
+
+test('a move is read with capital squares, a named pawn, a move number or a promotion in brackets', () => {
+  const ways = { 'E2E4': 'e2e4', 'E2-E4': 'e2e4', 'Pe4': 'e2e4', '1. e4': 'e2e4', '1.e4': 'e2e4', 'e4.': 'e2e4', 'Ng1F3': 'g1f3' };
+  for (const [written, uci] of Object.entries(ways)) assert.equal(parsed(START, written), uci, written);
+  assert.equal(parsed('rnbqkbnr/pppppppp/8/8/4P3/8/PPPP1PPP/RNBQKBNR b KQkq e3 0 1', '1... e5'), 'e7e5');
+  const capture = 'rnbqkbnr/ppp1pppp/8/3p4/4P3/8/PPPP1PPP/RNBQKBNR w KQkq - 0 2';
+  assert.equal(parsed(capture, 'Pxd5'), 'e4d5');
+  const promotion = '8/4P3/8/8/8/8/k7/4K3 w - - 0 1';
+  assert.equal(parsed(promotion, 'e8(Q)'), 'e7e8q');
+  assert.equal(parsed(promotion, 'e8/Q'), 'e7e8q');
+  assert.equal(parsed(promotion, 'e8/n'), 'e7e8n');
+  assert.equal(parsed(promotion, 'E7E8Q'), 'e7e8q');
+});
+
+test('where the engine plays one side, a move is only the person\'s and the engine moves only for itself', () => {
+  const { call, restore } = conversation();
+  try {
+    call('new_game', 'white', 2, '');
+    const early = call('engine_move', 0, '');
+    assert.equal(early.played, '');
+    assert.match(early.reason, /it is white's turn, and the person plays white - play their move with chess_move first/);
+    assert.equal(call('board', 'player', 'unicode', '').fen, START);
+    assert.equal(call('move', 'e4', '').legal, true);
+    const forEngine = call('move', 'e5', '');
+    assert.equal(forEngine.legal, false);
+    assert.match(forEngine.problem, /it is black's turn, and the engine plays black - call chess_engine_move/);
+    assert.equal(call('engine_move', 0, '').by, 'black');
+  } finally {
+    restore();
+  }
+  /* A game nobody named an engine in is two people's: either call, either side. */
+  const free = conversation({ store: false });
+  try {
+    const moved = free.call('move', 'e4', '[White "Ann"]\n[Black "Bob"]\n\n*');
+    assert.equal(moved.legal, true);
+    assert.equal(free.call('move', 'e5', moved.pgn).legal, true);
+    assert.equal(free.call('engine_move', 1, moved.pgn).by, 'black');
+  } finally {
+    free.restore();
+  }
+});
+
+test('a PGN that says it was decided loads as over, and says how to play on from it', () => {
+  const { call, restore } = conversation();
+  try {
+    const loaded = call('load_pgn', '[Result "1-0"]\n\n1. e4 e5 2. Nf3 1-0', 'to-move', 3);
+    assert.equal(loaded.status, 'ended');
+    assert.match(loaded.reopen, /chess_undo with plies 1 takes back its last move and reopens it/);
+    const reopened = call('undo', 1, '');
+    assert.equal(reopened.status, 'playing');
+    assert.equal(call('load_pgn', '1. e4 e5 *', 'to-move', 3).reopen, undefined);
+  } finally {
+    restore();
+  }
+  const [skill] = new Chess().skills();
+  assert.match(skill.content, /loads as over\. To play on from it, `chess_undo` with\n`\{"plies": 1\}`/);
 });

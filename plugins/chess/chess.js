@@ -369,8 +369,8 @@ class Position {
     this.uCaptured = new Int8Array(STACK);
     this.uCastle = new Int8Array(STACK);
     this.uEp = new Int16Array(STACK);
-    this.uHalf = new Int16Array(STACK);
-    this.uFull = new Int16Array(STACK);
+    this.uHalf = new Int32Array(STACK);
+    this.uFull = new Int32Array(STACK);
     this.uMg = new Int32Array(STACK);
     this.uEg = new Int32Array(STACK);
     this.uPhase = new Int8Array(STACK);
@@ -1034,8 +1034,9 @@ function fromFen(fen) {
       position.hi ^= Z_EP_HI[square & 7];
     }
   }
-  position.half = Math.max(0, Math.floor(Number(fields[4] || 0)) || 0);
-  position.full = Math.max(1, Math.floor(Number(fields[5] || 1)) || 1);
+  /* Clamped: a counter is kept in a typed array to be unmade, and a FEN can say any number at all. */
+  position.half = Math.min(MOST_COUNTER, Math.max(0, Math.floor(Number(fields[4] || 0)) || 0));
+  position.full = Math.min(MOST_COUNTER, Math.max(1, Math.floor(Number(fields[5] || 1)) || 1));
   if (position.side === BLACK) {
     position.lo ^= Z_SIDE_LO;
     position.hi ^= Z_SIDE_HI;
@@ -1129,6 +1130,9 @@ function sanOf(position, move, legal) {
   return text;
 }
 
+/** The largest half-move or full-move number a FEN is read with; far past any game, well inside an Int32Array. */
+const MOST_COUNTER = 1000000;
+
 /* Piece letters as people write them in other languages, and as figurines. */
 const FIGURINES = {
   '♔': 'K', '♚': 'K', '♕': 'Q', '♛': 'Q', '♖': 'R', '♜': 'R',
@@ -1153,7 +1157,16 @@ function parseMove(position, written, legal) {
   for (const [figurine, letter] of Object.entries(FIGURINES)) {
     text = text.split(figurine).join(letter);
   }
-  text = text.replace(/\uFE0F|\uFE0E/g, '').replace(/[+#!?]+$/g, '').replace(/\s*(e\.?p\.?)$/i, '').replace(/\s+/g, '');
+  text = text
+    .replace(/\uFE0F|\uFE0E/g, '')
+    .replace(/^\s*\d+\s*\.+\s*/, '')
+    .replace(/[+#!?]+$/g, '')
+    .replace(/\s*(e\.?p\.?)$/i, '')
+    .replace(/\.+$/, '')
+    .replace(/[+#!?]+$/g, '')
+    .replace(/\s+/g, '')
+    /* a8(Q) and a8/Q are a promotion to a queen, as a8=Q is. */
+    .replace(/[(/]([QRBNqrbn])\)?$/, '=$1');
 
   /* Castling, in every way it is written. */
   const castling = text.replace(/0/g, 'O').toUpperCase();
@@ -1165,8 +1178,11 @@ function parseMove(position, written, legal) {
   }
 
   /* UCI and long algebraic: two squares, and a promotion. */
-  const long = /^([KQRBNP]?)([a-h][1-8])[-x:]?([a-h][1-8])=?([qrbnQRBN]?)$/.exec(text);
+  /* Squares in capitals too - E2E4 - which cannot be confused with a piece once both squares are there. */
+  const long = /^([KQRBNP]?)([a-hA-H][1-8])[-x:]?([a-hA-H][1-8])=?([qrbnQRBN]?)$/.exec(text);
   if (long !== null) {
+    long[2] = long[2].toLowerCase();
+    long[3] = long[3].toLowerCase();
     const from = squareAt(long[2]);
     let to = squareAt(long[3]);
     const promotion = long[4] ? FEN_PIECES[long[4].toLowerCase()] : 0;
@@ -1186,6 +1202,8 @@ function parseMove(position, written, legal) {
 
   /* SAN - with a piece letter typed in lower case taken as meant, except b, which is a file. */
   if (/^[nrqk][a-h1-8x]/.test(text)) text = text[0].toUpperCase() + text.slice(1);
+  /* Pe4 and Pxd5: a pawn named, which SAN leaves unsaid. */
+  if (/^P[a-hx]/.test(text)) text = text.slice(1);
   const san = /^([KQRBN]?)([a-h]?)([1-8]?)[x:]?([a-h][1-8])(?:=?([QRBNqrbn]))?$/.exec(text);
   if (san === null) {
     return { problem: `"${written}" is not a move I can read - write it like e4, Nf3, exd5, O-O, e8=Q, or as two squares like g1f3` };
@@ -2481,6 +2499,9 @@ engine gets. Then:
 \`side\` is the person's colour - \`"random"\` if they do not mind. To start
 from a position they describe, pass it as \`fen\`; to go on with a game they
 paste, use \`chess_load_pgn\` with \`{"pgn": "1. e4 e5 2. Nf3 ..."}\`.
+A PGN whose result says the game was decided - a resignation, an agreed
+draw - loads as over. To play on from it, \`chess_undo\` with
+\`{"plies": 1}\` takes back its last move and reopens the game.
 
 The game is kept in this conversation, so you never have to copy the PGN
 into a call. Every answer still carries \`pgn\` and \`fen\`; where an answer
@@ -2692,7 +2713,8 @@ export default class Chess extends OrknuxPlugin {
           "Plays the person's move, after checking it is legal. Takes SAN (e4, Nf3, exd5, O-O, e8=Q), long algebraic " +
           '(Ng1-f3) or UCI (g1f3, e7e8q). Answers legal: false with the reason and the legal moves when it is not; ' +
           'otherwise the new position, check, and whether the game is over - checkmate, stalemate, or a draw by ' +
-          'repetition, the fifty-move rule or too little material.',
+          'repetition, the fifty-move rule or too little material. Refused on the engine\'s turn: that move is ' +
+          'chess_engine_move\'s.',
         params: [
           { name: 'move', type: 'string', description: 'The move, in SAN, long algebraic or UCI.' },
           GAME,
@@ -2706,6 +2728,16 @@ export default class Chess extends OrknuxPlugin {
             return { legal: false, problem: `the game is over: ${before.reason}`, status: before.status, result: before.result, fen: toFen(game.position) };
           }
           const legal = legalMoves(game.position);
+          const turn = colourName(game.position.side);
+          if (context.player !== '' && turn !== context.player) {
+            return {
+              legal: false,
+              problem: `it is ${turn}'s turn, and the engine plays ${turn} - call chess_engine_move for its move`,
+              turn,
+              next: 'engine',
+              fen: toFen(game.position),
+            };
+          }
           const parsed = parseMove(game.position, text(move), legal);
           if (parsed.move === undefined) {
             return {
@@ -2721,11 +2753,7 @@ export default class Chess extends OrknuxPlugin {
           const san = sanOf(game.position, parsed.move, legal);
           const uci = uciOf(parsed.move);
           game.play(parsed.move, san);
-          const extra = { legal: true, played: san, uci, by };
-          if (context.player !== '' && by !== context.player) {
-            extra.note = `that was ${by}'s move, which is the engine's side in this game - for the engine's reply use engine_move`;
-          }
-          return report(game, context, extra);
+          return report(game, context, { legal: true, played: san, uci, by });
         },
       }),
       new OrknuxFunction({
@@ -2733,7 +2761,8 @@ export default class Chess extends OrknuxPlugin {
         description:
           "Has the engine choose and play the move for the side to move - the agent's own reply in a game. A real " +
           'search, at the game\'s level unless another is given. Answers the move, the new position, whether the game ' +
-          'is over, and how the engine sees it - in pawns from white\'s side, and as forPlayer and forEngine.',
+          'is over, and how the engine sees it - in pawns from white\'s side, and as forPlayer and forEngine. ' +
+          "Refused on the person's turn: it never plays their move for them.",
         params: [
           {
             name: 'level',
@@ -2751,6 +2780,16 @@ export default class Chess extends OrknuxPlugin {
           const before = statusOf(game);
           if (before.status !== 'playing') {
             return { played: '', reason: `the game is over: ${before.reason}`, status: before.status, result: before.result, fen: toFen(game.position) };
+          }
+          const turn = colourName(game.position.side);
+          if (context.player !== '' && turn === context.player) {
+            return {
+              played: '',
+              reason: `it is ${turn}'s turn, and the person plays ${turn} - play their move with chess_move first`,
+              turn,
+              next: 'player',
+              fen: toFen(game.position),
+            };
           }
           const strength = levelOf(level, context.level);
           const started = Date.now();
@@ -3014,11 +3053,11 @@ export default class Chess extends OrknuxPlugin {
           for (const name of ['Event', 'Site', 'Date', 'Round', 'White', 'Black']) {
             if (typeof game.tags[name] === 'string') tags[name] = game.tags[name];
           }
-          return report(game, { player, level: strength }, {
-            loaded: true,
-            moves: game.moves.length,
-            tags,
-          });
+          const extra = { loaded: true, moves: game.moves.length, tags };
+          if (statusOf(game).status === 'ended' && game.moves.length > 0) {
+            extra.reopen = `the PGN says this game ended ${game.tags.Result}; to play on from it, chess_undo with plies 1 takes back its last move and reopens it`;
+          }
+          return report(game, { player, level: strength }, extra);
         },
       }),
     ];
