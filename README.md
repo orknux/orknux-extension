@@ -159,6 +159,14 @@ up.
 
     https://raw.githubusercontent.com/michjak-szymanski/orknux-extension/main/plugins/chess/chess.js
 
+**[go](plugins/go/go.js)** plays Go - weiqi, baduk - with a person in a chat:
+the rules (ko, suicide, superko), an engine of its own by Monte-Carlo tree
+search, the board drawn as a picture after every move, the count at the end by
+area or territory, and the game kept as SGF. Pure computation: it asks for no
+permission and no capability.
+
+    https://raw.githubusercontent.com/michjak-szymanski/orknux-extension/main/plugins/go/go.js
+
 Each folder holds the plugin, its `plugin.json` marketplace manifest, the
 `README.md` that manifest names and the two icons — one file each, as the
 server loads them.

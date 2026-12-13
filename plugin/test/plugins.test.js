@@ -6348,6 +6348,7 @@ test('the sweeps below are sweeping something', () => {
     'figma',
     'github',
     'gmail',
+    'go',
     'jenkins',
     'jira',
     'kafka',
@@ -8834,4 +8835,466 @@ test('miro tags, updates and deletes the way each kind of item takes it', async 
   assert.equal(deleting.asked.at(-1).method, 'DELETE');
   assert.equal(deleting.asked.at(-1).url, `https://api.miro.com${MIRO_PATH}/connectors/77`);
   assert.deepEqual([deleted.deleted.type, deleted.deleted.from, deleted.deleted.to], ['connector', '10', '12']);
+
+/*
+ * Go. Pure computation, so every test below drives the real rules and the
+ * real engine - no stand-in for anything - with the record as the only state.
+ */
+
+const goPlugin = async () => {
+  const { default: Go } = await import(new URL('../../plugins/go/go.js', import.meta.url).href);
+  const plugin = new Go();
+  const functions = plugin.functions();
+  return (name, ...args) => functions.find((one) => one.name === name).run.call(plugin, ...args);
+};
+
+/** A point as a person writes it (D4) as SGF (dd) on an n-board. */
+function goSgfPoint(name, n) {
+  const x = 'ABCDEFGHJKLMNOPQRST'.indexOf(name[0]);
+  const y = n - Number(name.slice(1));
+  return String.fromCharCode(97 + x) + String.fromCharCode(97 + y);
+}
+
+/** A record of a position set up by hand, with whoever is to move and who plays what. */
+function goPosition({ n = 9, black = [], white = [], toMove = 'B', pb = '', pw = '', moves = '', rules = 'Chinese', komi = null }) {
+  const ab = black.length > 0 ? 'AB' + black.map((one) => `[${goSgfPoint(one, n)}]`).join('') : '';
+  const aw = white.length > 0 ? 'AW' + white.map((one) => `[${goSgfPoint(one, n)}]`).join('') : '';
+  const km = komi === null ? '' : `KM[${komi}]`;
+  return `(;GM[1]FF[4]SZ[${n}]RU[${rules}]${km}PB[${pb}]PW[${pw}]${ab}${aw}PL[${toMove}]${moves})`;
+}
+
+test('the go plugin declares what the server would accept, and asks for nothing', async () => {
+  const inspected = await inspect(shipped('go'));
+
+  assert.equal(inspected.id, 'go');
+  assert.deepEqual(validate(inspected), []);
+  assert.deepEqual(inspected.permissions, []);
+  assert.deepEqual(inspected.capabilities, []);
+  assert.deepEqual(inspected.connectionTypes, []);
+  const surface = ['new_game', 'play', 'engine_move', 'board', 'score', 'undo', 'load_sgf'];
+  assert.deepEqual(inspected.functions.map((one) => one.name), surface);
+  assert.deepEqual(inspected.tools.map((one) => one.name), ['new_game', 'play', 'engine_move', 'board', 'score', 'undo', 'load_sgf']);
+  assert.deepEqual(inspected.parameters.map((one) => [one.name, one.type, one.required]), [
+    ['statementLimit', 'number', false],
+    ['boardTheme', 'string', false],
+  ]);
+  assert.deepEqual(inspected.skills.map((one) => one.id), ['go-in-chat']);
+  /* Every tool that reads a game takes it last and optional, so a chat can leave it out. */
+  for (const declared of inspected.functions.filter((one) => one.name !== 'new_game' && one.name !== 'load_sgf')) {
+    const last = declared.params[declared.params.length - 1];
+    assert.equal(last.name, 'game', `${declared.name} takes the game last`);
+    assert.equal(last.required, false);
+  }
+});
+
+test('go: a new game is the empty board, its record and a picture, with handicap stones on the star points', async () => {
+  const go = await goPlugin();
+
+  const nine = go('new_game', 9, 'black', 'chinese', 0, null);
+  assert.equal(nine.size, 9);
+  assert.equal(nine.komi, 7.5);
+  assert.equal(nine.toMove, 'black');
+  assert.equal(nine.you, 'black');
+  assert.equal(nine.engine, 'white');
+  assert.match(nine.sgf, /^\(;GM\[1\]FF\[4\].*SZ\[9\]RU\[Chinese\]KM\[7\.5\]PB\[You\]PW\[Orknux\]\)$/);
+  assert.equal(nine.pictureType, 'image/png');
+  assert.match(nine.board.split('\n')[0], /^ {3}A B C D E F G H J$/);
+
+  const japanese = go('new_game', 19, 'black', 'japanese', 4, null);
+  assert.equal(japanese.komi, 0.5);
+  assert.equal(japanese.toMove, 'white');
+  assert.equal(japanese.engine, 'white');
+  assert.match(japanese.said, /White \(Orknux\) to move: call go_engine_move/);
+  /* D4, Q4, D16 and Q16, and nowhere else. */
+  const rows = japanese.board.split('\n');
+  const at = (name) => rows[1 + 19 - Number(name.slice(1))][3 + 2 * 'ABCDEFGHJKLMNOPQRST'.indexOf(name[0])];
+  for (const point of ['D4', 'Q4', 'D16', 'Q16']) assert.equal(at(point), 'X', point);
+  assert.equal(japanese.board.split('X').length - 1, 4);
+
+  assert.equal(go('new_game', 13, 'white', 'japanese', 0, null).komi, 6.5);
+  assert.equal(go('new_game', 9, 'black', 'chinese', 0, 5).komi, 5);
+  assert.throws(() => go('new_game', 11, 'black', 'chinese', 0, null), /9, 13 or 19/);
+  assert.throws(() => go('new_game', 9, 'red', 'chinese', 0, null), /not a colour/);
+});
+
+test('go: stones are captured, alone and as a group, and the captures are counted', async () => {
+  const go = await goPlugin();
+  const record = goPosition({ black: ['C5', 'F5', 'D6', 'E6', 'D4'], white: ['D5', 'E5'], toMove: 'B' });
+
+  const played = go('play', 'E4', false, record);
+  assert.equal(played.played, true);
+  assert.deepEqual(played.captured.sort(), ['D5', 'E5']);
+  assert.equal(played.captures.black, 2);
+  assert.match(played.said, /Black played E4, capturing 2 stones \(D5 E5\)/);
+  assert.match(played.board, /\(X\)/);
+  assert.equal(played.toMove, 'white');
+  /* The record grew by exactly that move, in SGF. */
+  assert.match(played.sgf, /;B\[ef\]\)$/);
+});
+
+test('go: suicide is refused, and a move with no liberties of its own that captures is not suicide', async () => {
+  const go = await goPlugin();
+
+  const corner = goPosition({ black: ['B1', 'A2'], white: ['J9'], toMove: 'W' });
+  const refused = go('play', 'A1', false, corner);
+  assert.equal(refused.played, false);
+  assert.match(refused.refused, /no liberties and capture nothing, and suicide is not allowed/);
+  /* Nothing was added to the record. */
+  assert.equal(refused.moveNumber, 0);
+  assert.equal(refused.toMove, 'white');
+
+  const occupied = go('play', 'B1', false, corner);
+  assert.match(occupied.refused, /B1 already holds a black stone/);
+
+  assert.throws(() => go('play', 'I5', false, corner), /no column I/);
+  assert.throws(() => go('play', 'K5', false, corner), /off the 9x9 board/);
+  assert.throws(() => go('play', 'the corner', false, corner), /is not a move/);
+});
+
+test('go: a ko may not be retaken at once, and may be after a move elsewhere', async () => {
+  const go = await goPlugin();
+  const record = goPosition({ black: ['C5', 'D6', 'D4'], white: ['D5', 'E6', 'E4', 'F5'], toMove: 'B' });
+
+  const taken = go('play', 'E5', false, record);
+  assert.equal(taken.played, true);
+  assert.deepEqual(taken.captured, ['D5']);
+  assert.equal(taken.ko, 'D5');
+
+  const retaken = go('play', 'D5', false, taken.sgf);
+  assert.equal(retaken.played, false);
+  assert.match(retaken.refused, /take the ko straight back/);
+
+  const threat = go('play', 'J9', false, taken.sgf);
+  assert.equal(threat.ko, null);
+  const answer = go('play', 'A1', false, threat.sgf);
+  const back = go('play', 'D5', false, answer.sgf);
+  assert.equal(back.played, true);
+  assert.deepEqual(back.captured, ['E5']);
+});
+
+test('go: a record is read back with its setup, passes and only its main line, and an illegal one is refused by move', async () => {
+  const go = await goPlugin();
+
+  const loaded = go(
+    'load_sgf',
+    '(;GM[1]FF[4]SZ[9]KM[6.5]RU[Japanese]PB[Ann]PW[Ben]AB[aa:ab]AW[ii];B[ee](;W[ff];B[tt];W[])(;W[gg]))',
+    'white',
+  );
+  assert.equal(loaded.rules, 'japanese');
+  assert.equal(loaded.komi, 6.5);
+  assert.equal(loaded.moveNumber, 4);
+  assert.equal(loaded.over, true);
+  assert.equal(loaded.consecutivePasses, 2);
+  assert.equal(loaded.you, 'white');
+  assert.equal(loaded.engine, 'black');
+  assert.match(loaded.sgf, /AB\[aa\]\[ab\]AW\[ii\];B\[ee\];W\[ff\];B\[\];W\[\]\)$/);
+  /* The variation W[gg] is not on the board: G3 is still the bare star point. */
+  assert.equal(loaded.board.split('\n')[7][15], '+');
+
+  assert.throws(
+    () => go('load_sgf', '(;GM[1]SZ[9];B[ee];W[ee])', ''),
+    /move 2 of the record \(White E5\) is not legal: E5 already holds a black stone/,
+  );
+  assert.throws(() => go('load_sgf', '(;GM[1]SZ[9];B[ee]', ''), /not well formed/);
+  assert.throws(() => go('load_sgf', '(;GM[3]SZ[9])', ''), /not of Go/);
+  assert.throws(() => go('board', 'D4'), /SGF record the last answer gave/);
+});
+
+test('go: a finished game is counted by area and by territory, with dead stones named or guessed', async () => {
+  const go = await goPlugin();
+  const wall = (rules, extra = []) =>
+    goPosition({
+      rules,
+      black: ['D1', 'D2', 'D3', 'D4', 'D5', 'D6', 'D7', 'D8', 'D9'],
+      white: ['E1', 'E2', 'E3', 'E4', 'E5', 'E6', 'E7', 'E8', 'E9', ...extra],
+      toMove: 'B',
+      moves: ';B[];W[]',
+    });
+
+  const area = go('score', 'none', wall('Chinese'));
+  assert.equal(area.final, true);
+  assert.deepEqual([area.score.black, area.score.white, area.score.result], [36, 52.5, 'W+16.5']);
+  assert.match(area.sgf, /RE\[W\+16\.5\]/);
+  assert.equal(area.result, 'W+16.5');
+
+  const territory = go('score', 'none', wall('Japanese'));
+  assert.deepEqual([territory.score.black, territory.score.white, territory.score.result], [27, 42.5, 'W+15.5']);
+
+  /* A white stone left inside Black's side: dead by agreement, and a prisoner under territory rules. */
+  const named = go('score', 'B5', wall('Japanese', ['B5']));
+  assert.deepEqual(named.dead, ['B5 (white, 1 stone)']);
+  assert.deepEqual([named.score.black, named.score.white, named.score.result], [28, 42.5, 'W+14.5']);
+  /* Dead stones in lower case, territory as b and w. */
+  assert.match(named.board, / 5 b o b X O w w w w 5/);
+  const areaNamed = go('score', 'B5', wall('Chinese', ['B5']));
+  assert.equal(areaNamed.score.result, 'W+16.5');
+
+  /* And found by the playouts when nobody names it. */
+  const guessed = go('score', '', wall('Japanese', ['B5']));
+  assert.equal(guessed.deadGuessed, true);
+  assert.deepEqual(guessed.dead, ['B5 (white, 1 stone)']);
+  assert.equal(guessed.score.result, 'W+14.5');
+
+  assert.throws(() => go('score', 'A1', wall('Japanese')), /A1 is empty/);
+});
+
+test('go: the engine captures a group in atari, and saves its own', async () => {
+  const go = await goPlugin();
+
+  for (const level of [2, 3]) {
+    const capture = goPosition({ black: ['D5', 'E5', 'C3'], white: ['C5', 'F5', 'D6', 'E6', 'D4'], toMove: 'W', pb: 'You', pw: 'Orknux' });
+    const took = go('engine_move', level, false, capture);
+    assert.equal(took.move, 'E4', `level ${level} captures`);
+    assert.deepEqual(took.captured.sort(), ['D5', 'E5']);
+    assert.equal(took.toMove, 'black');
+
+    const save = goPosition({ black: ['C5', 'D6', 'E6', 'D4', 'E4'], white: ['D5', 'E5', 'G5', 'G4', 'G7'], toMove: 'W', pb: 'You', pw: 'Orknux' });
+    const saved = go('engine_move', level, false, save);
+    assert.equal(saved.move, 'F5', `level ${level} extends out of atari`);
+  }
+});
+
+test("go: the engine plays only on its own turn, the person only on theirs, and undo gives the person's turn back", async () => {
+  const go = await goPlugin();
+  const game = go('new_game', 9, 'black', 'chinese', 0, null);
+
+  assert.throws(() => go('engine_move', 1, false, game.sgf), /the person plays Black - play their move with go_play first/);
+  const mine = go('play', 'E5', false, game.sgf);
+  assert.throws(() => go('play', 'D4', false, mine.sgf), /Orknux plays White - call go_engine_move/);
+  const reply = go('engine_move', 1, false, mine.sgf);
+  assert.equal(reply.moveNumber, 2);
+  assert.equal(reply.toMove, 'black');
+
+  const undone = go('undo', null, reply.sgf);
+  assert.equal(undone.undone, 2);
+  assert.equal(undone.moveNumber, 0);
+  assert.equal(undone.toMove, 'black');
+  assert.equal(go('undo', 1, reply.sgf).moveNumber, 1);
+  assert.throws(() => go('undo', null, game.sgf), /nothing to take back/);
+
+  /* A pass on the first move is answered with a move, not a pass that would end the game. */
+  const early = go('play', 'pass', false, game.sgf);
+  assert.match(early.said, /Black \(you\) passed/);
+  const answered = go('engine_move', 2, false, early.sgf);
+  assert.notEqual(answered.move, 'pass');
+  assert.equal(answered.over, false);
+});
+
+test('go: the engine plays a whole 9x9 game against itself to an end, every record legal', async () => {
+  const go = await goPlugin();
+  let answer = go('new_game', 9, 'none', 'chinese', 0, null);
+  let turns = 0;
+  while (!answer.over && turns < 300) {
+    answer = go('engine_move', 1, false, answer.sgf);
+    turns++;
+  }
+  assert.equal(answer.over, true, `still going after ${turns} moves`);
+  /* Whatever it ended on reads back. */
+  const read = go('load_sgf', answer.sgf, '');
+  assert.equal(read.moveNumber, answer.moveNumber);
+  if (answer.result === null) {
+    const counted = go('score', '', answer.sgf);
+    assert.match(counted.result, /^(B|W)\+\d+(\.5)?$|^Draw$/);
+  } else {
+    assert.match(answer.result, /^(B|W)\+R$/);
+  }
+});
+
+/** Three kos on one board: Black can take the first and third, White the second. */
+function goTripleKo(rules) {
+  return goPosition({
+    rules,
+    black: ['A8', 'B9', 'B7', 'G8', 'H9', 'H7', 'J8', 'A2', 'B3', 'B1'],
+    white: ['B8', 'C9', 'C7', 'D8', 'F8', 'G9', 'G7', 'B2', 'C3', 'C1', 'D2'],
+    toMove: 'B',
+  });
+}
+
+test('go: positional superko forbids a triple ko coming round, Japanese rules allow it, and the engine never plays it', async () => {
+  const go = await goPlugin();
+  const round = ['C8', 'H8', 'C2', 'B8', 'G8'];
+  for (const rules of ['Chinese', 'Japanese']) {
+    let record = goTripleKo(rules);
+    const start = go('board', record).board;
+    for (const point of round) {
+      const played = go('play', point, false, record);
+      assert.equal(played.played, true, `${rules} ${point}: ${played.refused}`);
+      assert.equal(played.captured.length, 1, `${rules} ${point}`);
+      record = played.sgf;
+    }
+    const closing = go('play', 'B2', false, record);
+    if (rules === 'Chinese') {
+      assert.equal(closing.played, false);
+      assert.match(closing.refused, /B2 would repeat an earlier whole-board position, which the superko rule forbids/);
+      /* Read from a record too, the repetition is refused by move. */
+      assert.throws(() => go('load_sgf', record.replace(/\)$/, `;W[${goSgfPoint('B2', 9)}])`), ''), /move 6 of the record \(White B2\) is not legal: .*superko/);
+      /* The engine, offered the capture, plays anything else. */
+      for (let i = 0; i < 4; i++) {
+        const engine = go('engine_move', 1, false, record);
+        assert.notEqual(engine.move, 'B2');
+      }
+    } else {
+      assert.equal(closing.played, true, closing.refused);
+      /* The whole board is as it started, the last-move mark aside. */
+      const stones = (board) => board.replace(/[()]/g, ' ');
+      assert.equal(stones(closing.board), stones(start));
+    }
+  }
+});
+
+test('go: a pass clears the ko, and the retake after a move elsewhere is legal under either rules', async () => {
+  const go = await goPlugin();
+  for (const rules of ['Chinese', 'Japanese']) {
+    const record = goPosition({ rules, black: ['C5', 'D6', 'D4'], white: ['D5', 'E6', 'E4', 'F5'], toMove: 'B' });
+    const taken = go('play', 'E5', false, record);
+    assert.equal(taken.ko, 'D5');
+    const passed = go('play', 'pass', false, taken.sgf);
+    assert.equal(passed.ko, null);
+    assert.equal(passed.over, false);
+    /* Black may not pass too without ending the game; it plays elsewhere, and White retakes. */
+    const elsewhere = go('play', 'J9', false, passed.sgf);
+    const back = go('play', 'D5', false, elsewhere.sgf);
+    assert.equal(back.played, true, `${rules}: ${back.refused}`);
+    assert.deepEqual(back.captured, ['E5']);
+  }
+});
+
+test('go: only a decisive RE ends a game read from SGF; ? and Void are kept and play goes on', async () => {
+  const go = await goPlugin();
+  for (const result of ['?', 'Void']) {
+    const read = go('load_sgf', `(;GM[1]SZ[9]RE[${result}];B[ee])`, '');
+    assert.equal(read.over, false, result);
+    assert.equal(read.toMove, 'white', result);
+    assert.equal(read.result, result);
+    assert.match(read.sgf, new RegExp(`RE\\[${result.replace('?', '\\?')}\\]`));
+    assert.equal(go('play', 'C3', false, read.sgf).played, true, result);
+  }
+  for (const result of ['B+R', 'W+3.5', '0', 'Draw', 'B+T']) {
+    const read = go('load_sgf', `(;GM[1]SZ[9]RE[${result}];B[ee])`, '');
+    assert.equal(read.over, true, result);
+    assert.throws(() => go('play', 'C3', false, read.sgf), /already over/, result);
+  }
+});
+
+test('go: a record read back keeps AE at its root, PL with no stones, and gives KM[] the rules\' komi', async () => {
+  const go = await goPlugin();
+  const cleared = go('load_sgf', '(;GM[1]SZ[9]AB[aa][bb][cc]AW[dd];AE[bb][dd];B[ee])', '');
+  assert.match(cleared.sgf, /AB\[aa\]\[cc\];B\[ee\]/);
+  assert.doesNotMatch(cleared.sgf, /\[bb\]|\[dd\]/);
+
+  const white = go('load_sgf', '(;GM[1]SZ[9]PL[W])', '');
+  assert.equal(white.toMove, 'white');
+  assert.match(white.sgf, /PL\[W\]/);
+  assert.equal(go('board', white.sgf).toMove, 'white');
+
+  assert.equal(go('load_sgf', '(;GM[1]SZ[9]RU[Japanese]KM[])', '').komi, 6.5);
+  assert.equal(go('load_sgf', '(;GM[1]SZ[9]RU[Chinese]KM[ ])', '').komi, 7.5);
+  assert.equal(go('load_sgf', '(;GM[1]SZ[9]KM[0])', '').komi, 0);
+});
+
+test('go: undo after a resignation takes back the resignation alone, and a number still takes moves', async () => {
+  const go = await goPlugin();
+  const game = go('new_game', 9, 'black', 'chinese', 0, null);
+  const mine = go('play', 'E5', false, game.sgf);
+  const reply = go('engine_move', 1, false, mine.sgf);
+  const resigned = go('play', 'resign', false, reply.sgf);
+  assert.equal(resigned.over, true);
+  assert.equal(resigned.result, 'W+R');
+
+  const undone = go('undo', null, resigned.sgf);
+  assert.equal(undone.undone, 0);
+  assert.equal(undone.moveNumber, 2);
+  assert.equal(undone.result, null);
+  assert.equal(undone.over, false);
+  assert.equal(undone.toMove, 'black');
+  assert.match(undone.said, /Took back the result; no move was taken back/);
+
+  const both = go('undo', 2, resigned.sgf);
+  assert.equal(both.moveNumber, 0);
+  assert.equal(both.result, null);
+});
+
+test('go: the picture is a real PNG - signature, sizes, CRCs and a zlib stream that inflates to the rows', async () => {
+  const { inflateSync, crc32 } = await import('node:zlib');
+  const go = await goPlugin();
+  for (const size of [9, 13, 19]) {
+    const answer = go('new_game', size, 'black', 'chinese', size === 9 ? 0 : 3, null);
+    const bytes = Buffer.from(answer.picture, 'base64');
+    assert.deepEqual([...bytes.subarray(0, 8)], [137, 80, 78, 71, 13, 10, 26, 10]);
+    let at = 8;
+    const chunks = {};
+    while (at < bytes.length) {
+      const length = bytes.readUInt32BE(at);
+      const type = bytes.toString('latin1', at + 4, at + 8);
+      const data = bytes.subarray(at + 8, at + 8 + length);
+      assert.equal(bytes.readUInt32BE(at + 8 + length), crc32(bytes.subarray(at + 4, at + 8 + length)), `${type} CRC`);
+      chunks[type] = data;
+      at += 12 + length;
+    }
+    const width = chunks.IHDR.readUInt32BE(0);
+    const height = chunks.IHDR.readUInt32BE(4);
+    assert.equal(width, height);
+    assert.deepEqual(answer.pictureSize, { width, height });
+    assert.equal(chunks.IHDR[9], 3, 'a palette image');
+    const rows = inflateSync(chunks.IDAT);
+    assert.equal(rows.length, height * (width + 1));
+    assert.ok(chunks.PLTE.length / 3 <= 256);
+    /* Compressed for real: well under the raw rows. */
+    assert.ok(bytes.length < rows.length / 4, `${bytes.length} bytes for ${rows.length} of rows`);
+  }
+});
+
+test("go: inside a session the game is kept in the session's store, and a call that names none plays it", async () => {
+  const go = await goPlugin();
+  const held = new Map();
+  const kinds = new Map();
+  const store = globalThis.orknux.session;
+  globalThis.orknux.session = {
+    store: {
+      put: (key, value, kind) => {
+        held.set(key, value);
+        kinds.set(key, kind);
+        return { ok: true };
+      },
+      get: (key) => (held.has(key) ? held.get(key) : null),
+      kind: (key) => kinds.get(key) ?? null,
+    },
+  };
+  try {
+    assert.throws(() => go('board', ''), /no game in this conversation yet/);
+    const game = go('new_game', 9, 'black', 'chinese', 0, null);
+    assert.equal(game.gameKey, 'go.game');
+    assert.equal(held.get('go.game'), game.sgf);
+    assert.deepEqual(kinds.get('go.game'), { contentType: 'application/x-go-sgf', binary: false });
+    /* The picture is kept too, under the key a sender takes. */
+    assert.equal(game.pictureKey, 'go.board.0.png');
+    assert.equal(game.contentKey, 'go.board.0.png');
+    assert.deepEqual(kinds.get('go.board.0.png'), { contentType: 'image/png', binary: true });
+    assert.equal(held.get('go.board.0.png'), game.picture);
+
+    const mine = go('play', 'E5', false, '');
+    assert.equal(mine.moveNumber, 1);
+    const reply = go('engine_move', 1, true, '');
+    assert.equal(reply.moveNumber, 2);
+    assert.equal(held.get('go.game'), reply.sgf);
+    assert.equal(reply.pictureKey, 'go.board.2.png');
+    /* A record handed over wins, and becomes the kept one. */
+    const other = go('play', 'C3', false, mine.sgf.replace(';B[ee]', ''));
+    assert.equal(other.moveNumber, 1);
+    assert.equal(held.get('go.game'), other.sgf);
+  } finally {
+    globalThis.orknux.session = store;
+  }
+});
+
+test('go: the skill shows every call the way a model sends it', async () => {
+  const inspected = await inspect(shipped('go'));
+  const [skill] = inspected.skills;
+  const calls = [...skill.content.matchAll(/`(go_[a-z_]+)` with `(\{[^`]*\})`/g)];
+  assert.ok(calls.length >= 8, `only ${calls.length} examples`);
+  const tools = new Set(inspected.tools.map((one) => `go_${one.name}`));
+  for (const [, name, args] of calls) {
+    assert.ok(tools.has(name), `${name} is not a tool`);
+    assert.doesNotThrow(() => JSON.parse(args.replace(/\s+/g, ' ')), `${name} with ${args}`);
+  }
 });
