@@ -94,6 +94,16 @@ const TITLES = { slack: 'Slack', microsoft: 'Microsoft' };
  */
 const DRAWN = [
   {
+    /* Nor TubeAlfred: a screen with a play mark, and a line of transcript under it. */
+    plugin: 'tubealfred',
+    title: 'TubeAlfred',
+    paths: [
+      'M4.5 3.5h15a2 2 0 0 1 2 2v9a2 2 0 0 1 -2 2h-15a2 2 0 0 1 -2 -2v-9a2 2 0 0 1 2 -2z',
+      'M10 7.25v5.5l4.5 -2.75z',
+      'M5.5 20.5h13',
+    ],
+  },
+  {
     /* Neither collection has ActiveMQ either: a message going into a queue of two and out the far end. */
     plugin: 'activemq',
     title: 'ActiveMQ',

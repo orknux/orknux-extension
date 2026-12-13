@@ -1,0 +1,15 @@
+{
+  "$schema": "https://orknux.ai/marketplace/plugin.schema.json",
+  "key": "tubealfred",
+  "name": "TubeAlfred",
+  "author": "Orknux",
+  "tags": [
+    "youtube",
+    "research",
+    "video"
+  ],
+  "summary": "Read public YouTube through TubeAlfred - transcripts, comments, videos, channels, playlists, Shorts, search and trending - with a TubeAlfred API key and no YouTube API key.",
+  "version": "0.1.0",
+  "icon": "icon.svg",
+  "descriptionPath": "README.md"
+}
