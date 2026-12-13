@@ -1,0 +1,15 @@
+{
+  "$schema": "https://orknux.ai/marketplace/plugin.schema.json",
+  "key": "figma",
+  "name": "Figma",
+  "author": "Orknux",
+  "tags": [
+    "design",
+    "figma",
+    "files"
+  ],
+  "summary": "Read Figma files for an agent working on designs - pages and frames, layers with their colours, type and auto layout, frames exported as pictures it can look at, components, styles, variables, versions and comments - and, where a connection allows it, comment back.",
+  "version": "0.1.0",
+  "icon": "icon.svg",
+  "descriptionPath": "README.md"
+}
