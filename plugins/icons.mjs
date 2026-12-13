@@ -74,6 +74,7 @@ const BRANDED = [
   { plugin: 'jira', from: 'simple', icon: 'siJira' },
   { plugin: 'jenkins', from: 'simple', icon: 'siJenkins' },
   { plugin: 'kafka', from: 'simple', icon: 'siApachekafka' },
+  { plugin: 'miro', from: 'simple', icon: 'siMiro' },
   { plugin: 'prometheus', from: 'simple', icon: 'siPrometheus' },
   { plugin: 'rancher', from: 'simple', icon: 'siRancher' },
   { plugin: 'wikipedia', from: 'simple', icon: 'siWikipedia' },

@@ -140,6 +140,16 @@ here pretends to.
 
     https://raw.githubusercontent.com/michjak-szymanski/orknux-extension/main/plugins/figma/figma.js
 
+**[miro](plugins/miro/miro.js)** reads Miro whiteboards - boards, what is on
+one as short rows with their text and where they sit, frames, connectors, tags
+and members - and, where its connection allows changes, adds sticky notes,
+shapes, text, cards, frames and connectors, lays a brainstorm out as a grid
+that does not overlap, moves, tags and deletes items, and makes or copies
+boards. A board or item link works wherever an id does. The proxy rules have to
+allow `api.miro.com`.
+
+    https://raw.githubusercontent.com/michjak-szymanski/orknux-extension/main/plugins/miro/miro.js
+
 Each folder holds the plugin, its `plugin.json` marketplace manifest, the
 `README.md` that manifest names and the two icons — one file each, as the
 server loads them.

@@ -6349,6 +6349,7 @@ test('the sweeps below are sweeping something', () => {
     'jenkins',
     'jira',
     'kafka',
+    'miro',
     'musescore',
     'prometheus',
     'rancher',
@@ -7996,6 +7997,30 @@ test('the figma plugin declares what the server would accept', async () => {
     'listComments', 'listComponents', 'listStyles', 'getVariables',
   ];
   const changes = ['postComment', 'replyToComment', 'deleteComment'];
+
+test('the miro plugin declares what the server would accept', async () => {
+  const inspected = await inspect(shipped('miro'));
+
+  assert.equal(inspected.id, 'miro');
+  assert.deepEqual(validate(inspected), []);
+
+  /* A connection kind of its own: Miro's API by default, the default board, the team and the switch. */
+  assert.equal(inspected.connectionTypes.length, 1);
+  const [kind] = inspected.connectionTypes;
+  assert.deepEqual([kind.name, kind.label, kind.defaultUrl, kind.checks], ['miro', 'Miro', 'https://api.miro.com', true]);
+  assert.deepEqual(kind.fields.map((field) => field.name), ['defaultBoard', 'teamId', 'allowChanges']);
+  assert.ok(kind.guide.length <= 4000, `the guide is ${kind.guide.length} characters`);
+  assert.match(kind.guide, /boards:read/);
+  assert.match(kind.guide, /api\.miro\.com/);
+
+  assert.deepEqual(inspected.permissions, []);
+  assert.deepEqual(inspected.capabilities, ['NETWORK_REQUEST']);
+
+  const reads = ['listBoards', 'getBoard', 'listItems', 'getItem', 'listFrameItems', 'listConnectors', 'listTags', 'listBoardMembers'];
+  const changes = [
+    'createStickyNote', 'createStickyNotes', 'createText', 'createShape', 'createCard', 'createFrame', 'createConnector',
+    'updateItem', 'deleteItem', 'tagItem', 'untagItem', 'createBoard', 'copyBoard',
+  ];
   assert.deepEqual(inspected.functions.map((declared) => declared.name), [...reads, ...changes]);
   /* Each a tool of its own, so each is granted to an agent on its own. */
   assert.deepEqual(inspected.tools.map((declared) => declared.name), [...reads, ...changes]);
@@ -8003,6 +8028,10 @@ test('the figma plugin declares what the server would accept', async () => {
     assert.deepEqual([declared.params[0].name, declared.params[0].type], ['figma', 'connection'], `${declared.name} takes Figma first`);
     if (changes.includes(declared.name)) {
       assert.match(declared.description, /a change, which the connection must allow/, `${declared.name} says it changes`);
+
+    assert.deepEqual([declared.params[0].name, declared.params[0].type], ['miro', 'connection'], `${declared.name} takes Miro first`);
+    if (changes.includes(declared.name)) {
+      assert.match(declared.description, /a (destructive )?change, which the connection must allow/, `${declared.name} says it changes`);
     } else {
       assert.match(declared.description, /Reads only\.$/, `${declared.name} says it only reads`);
     }
@@ -8120,6 +8149,87 @@ function figmaAnswering(overrides = {}) {
       { key: 's1', name: 'Heading/L', style_type: 'TEXT', node_id: '4:1', file_key: FIG_KEY },
       { key: 's2', name: 'Brand/Blue', style_type: 'FILL', node_id: '4:2', file_key: FIG_KEY },
     ] } }),
+
+});
+
+const MIRO_BOARD = 'uXjVO1234ab=';
+const MIRO_PATH = `/v2/boards/${MIRO_BOARD}`;
+
+/** A Miro connection as the server hands one over. */
+function miroConnection(fields = {}) {
+  return {
+    id: 9,
+    type: 'HTTP',
+    pluginType: 'miro/miro',
+    url: 'https://api.miro.com',
+    authType: 'API_KEY',
+    secret: 'eyJmiro-t0ken',
+    headers: { Authorization: 'eyJmiro-t0ken' },
+    fields: { defaultBoard: '', ...fields },
+  };
+}
+
+const miroItem = (id, type, extra = {}) => ({
+  id,
+  type,
+  data: {},
+  position: { x: 0, y: 0, origin: 'center', relativeTo: 'canvas_center' },
+  geometry: { width: 200, height: 200 },
+  ...extra,
+});
+
+/**
+ * Miro's API, answering as it does and remembering every request: routed by
+ * method and path without the query, which is the test's to read.
+ */
+function miroAnswering(overrides = {}) {
+  const asked = [];
+  const reply = (status, json, headers = {}) => ({ status, headers, body: json === undefined ? '' : JSON.stringify(json), json });
+  const query = (what) => Object.fromEntries((what.url.split('?')[1] ?? '').split('&').filter(Boolean).map((one) => one.split('=').map(decodeURIComponent)));
+  let made = 0;
+  const routes = {
+    'GET /v1/oauth-token': () => reply(200, { type: 'oauth_token', scopes: ['boards:read', 'boards:write'], team: { id: '30744', name: 'Acme' }, user: { id: '1', name: 'Ada' } }),
+    'GET /v2/boards': (what) => reply(200, {
+      data: [{ id: MIRO_BOARD, name: 'Retro', description: 'Sprint 12', viewLink: `https://miro.com/app/board/${MIRO_BOARD}/`, owner: { name: 'Ada' }, team: { name: 'Acme' }, modifiedAt: '2026-12-01T10:00:00Z' }],
+      total: 1, size: 1, offset: Number(query(what).offset ?? 0),
+    }),
+    [`GET ${MIRO_PATH}`]: () => reply(200, { id: MIRO_BOARD, name: 'Retro', currentUserMembership: { role: 'editor' } }),
+    [`GET ${MIRO_PATH}/items`]: (what) => {
+      const asks = query(what);
+      if (asks.type === 'frame') return reply(200, { data: [miroItem('900', 'frame', { data: { title: 'Went well' } })], total: 1 });
+      if (asks.parent_item_id === '900') {
+        return reply(200, { data: [miroItem('11', 'sticky_note', { data: { content: '<p>child</p>' }, parent: { id: '900' }, position: { x: 150, y: 214, relativeTo: 'parent_top_left' }, geometry: { width: 199, height: 228 } })] });
+      }
+      if (asks.type === 'sticky_note') {
+        return reply(200, { data: [miroItem('10', 'sticky_note', { data: { content: '<p>Fast &amp; <em>calm</em></p><p>deploys</p>' }, parent: { id: '900' } })] });
+      }
+      if (asks.cursor === 'two') {
+        return reply(200, { data: [miroItem('12', 'card', { data: { title: '<p>Ship it</p>', description: '<p>by <strong>Friday</strong></p>' }, style: { cardTheme: '#2d9bf0' }, position: { x: 1000, y: 0 } })], total: 3 });
+      }
+      return reply(200, {
+        data: [
+          miroItem('10', 'sticky_note', { data: { content: '<p>Fast &amp; <em>calm</em></p><p>deploys</p>' }, style: { fillColor: 'light_yellow' }, parent: { id: '900' }, position: { x: 150.4, y: 214.7 } }),
+          miroItem('900', 'frame', { data: { title: 'Went well' }, position: { x: 0, y: 0 }, geometry: { width: 1000, height: 600 } }),
+        ],
+        total: 3,
+        cursor: 'two',
+      }, { 'X-RateLimit-Limit': '100000', 'X-RateLimit-Remaining': '99000', 'X-RateLimit-Reset': '1' });
+    },
+    [`GET ${MIRO_PATH}/items/10`]: () => reply(200, miroItem('10', 'sticky_note', { data: { content: '<p>Fast</p>' }, style: { fillColor: 'light_yellow' }, parent: { id: '900' } })),
+    [`GET ${MIRO_PATH}/items/12`]: () => reply(200, miroItem('12', 'card', { data: { title: 'Ship it' } })),
+    [`GET ${MIRO_PATH}/items/13`]: () => reply(200, miroItem('13', 'shape', { data: { content: 'box', shape: 'rectangle' } })),
+    [`GET ${MIRO_PATH}/items/900`]: () => reply(200, miroItem('900', 'frame', { data: { title: 'Went well' }, position: { x: 0, y: 0 }, geometry: { width: 1000, height: 600 } })),
+    [`GET ${MIRO_PATH}/connectors/77`]: () => reply(200, { id: '77', startItem: { id: '10' }, endItem: { id: '12' }, shape: 'curved', captions: [] }),
+    [`GET ${MIRO_PATH}/connectors`]: () => reply(200, { data: [{ id: '77', startItem: { id: '10' }, endItem: { id: '12' }, shape: 'curved', captions: [{ content: '<p>leads to</p>' }] }] }),
+    [`GET ${MIRO_PATH}/tags`]: () => reply(200, { data: [{ id: '5', title: 'Urgent', fillColor: 'red' }], total: 1 }),
+    [`POST ${MIRO_PATH}/tags`]: (what) => reply(201, { id: '6', title: what.body.title, fillColor: what.body.fillColor }),
+    [`POST ${MIRO_PATH}/items/10`]: () => reply(204),
+    [`POST ${MIRO_PATH}/frames`]: (what) => reply(201, miroItem('901', 'frame', { data: what.body.data, position: what.body.position, geometry: what.body.geometry })),
+    [`PATCH ${MIRO_PATH}/frames/900`]: (what) => reply(200, miroItem('900', 'frame', { position: what.body.position, geometry: what.body.geometry })),
+    [`POST ${MIRO_PATH}/items/bulk`]: (what) => reply(201, { data: what.body.map((one) => miroItem(String(1000 + made++), one.type, { data: one.data, position: one.position, geometry: { width: one.geometry.width, height: one.geometry.width * 228 / 199 }, parent: one.parent })) }),
+    [`POST ${MIRO_PATH}/sticky_notes`]: (what) => reply(201, miroItem('50', 'sticky_note', { data: what.body.data, style: what.body.style, position: what.body.position, parent: what.body.parent })),
+    [`PATCH ${MIRO_PATH}/sticky_notes/10`]: (what) => reply(200, miroItem('10', 'sticky_note', { data: what.body.data ?? { content: '<p>Fast</p>' }, style: what.body.style, position: what.body.position })),
+    [`DELETE ${MIRO_PATH}/connectors/77`]: () => reply(204),
     ...overrides,
   };
   return {
@@ -8130,6 +8240,10 @@ function figmaAnswering(overrides = {}) {
       const path = bare.replace(/^https:\/\/api\.figma\.com/, '');
       const route = routes[`${what.method} ${path}`];
       if (route === undefined) return reply(404, { status: 404, err: 'Not found' });
+
+      const path = what.url.split('?')[0].replace(/^https:\/\/api\.miro\.com/, '');
+      const route = routes[`${what.method} ${path}`];
+      if (route === undefined) return reply(404, { type: 'error', status: 404, code: 'notFound', message: `nothing at ${what.method} ${path}` });
       return route(what);
     },
   };
@@ -8139,6 +8253,11 @@ async function figmaPlugin() {
   const url = new URL('../../plugins/figma/figma.js', import.meta.url);
   const { default: Figma } = await import(url.href);
   const plugin = Object.create(Figma.prototype);
+
+async function miroPlugin() {
+  const url = new URL('../../plugins/miro/miro.js', import.meta.url);
+  const { default: Miro } = await import(url.href);
+  const plugin = Object.create(Miro.prototype);
   const functions = plugin.functions();
   return { plugin, call: (name) => functions.find((one) => one.name === name) };
 }
@@ -8424,4 +8543,293 @@ test('figma says a 429 with its wait, and a refusal in words', async () => {
   const bad = withFigma(figmaAnswering({ 'GET /v1/me': () => ({ status: 403, headers: {}, json: { status: 403, err: 'Invalid token' } }) }), () => check(figmaConnection()));
   assert.equal(bad.ok, false);
   assert.match(bad.message, /token is wrong, expired or revoked/);
+
+/** Runs `body` with Miro answering through `fake`, the real door put back after. */
+function withMiro(fake, body) {
+  const front = globalThis.orknux.http.request;
+  try {
+    globalThis.orknux.http.request = fake.request;
+    return body();
+  } finally {
+    globalThis.orknux.http.request = front;
+  }
+}
+
+test('miro reads a board by its link, follows the cursor, and answers items as short rows', async () => {
+  const { call } = await miroPlugin();
+  const miro = miroConnection();
+
+  assert.throws(() => call('listItems').run(null), /no Miro connection was given/);
+  assert.throws(() => call('listItems').run(7), /not a Miro connection of this plugin's kind/);
+  assert.throws(() => call('listItems').run({ ...miro, secret: '' }), /has no access token/);
+  assert.throws(() => call('listItems').run(miro, ''), /which board\?/);
+  assert.throws(() => call('listItems').run(miro, 'https://example.com/board'), /not a Miro board link/);
+
+  const fake = miroAnswering();
+  const listed = withMiro(fake, () => call('listItems').run(miro, `https://miro.com/app/board/${encodeURIComponent(MIRO_BOARD)}/?share_link_id=1`, '', 200, ''));
+
+  /* The token as a bearer, the board id's = kept in the path, and Miro's page size. */
+  assert.ok(fake.asked.every((one) => one.headers.authorization === 'Bearer eyJmiro-t0ken'));
+  assert.equal(fake.asked[0].url, `https://api.miro.com${MIRO_PATH}/items?limit=50`);
+  assert.equal(fake.asked[1].url, `https://api.miro.com${MIRO_PATH}/items?limit=50&cursor=two`);
+
+  assert.equal(listed.board, MIRO_BOARD);
+  assert.deepEqual(listed.items[0], {
+    id: '10', type: 'sticky_note', text: 'Fast & calm\ndeploys', x: 150, y: 215, width: 200, height: 200,
+    color: 'light_yellow', frame: '900', frameTitle: 'Went well',
+  });
+  assert.equal(listed.items[2].text, 'Ship it\nby Friday');
+  assert.equal(listed.items[2].color, '#2d9bf0');
+  assert.deepEqual(listed.byType, { sticky_note: 1, frame: 1, card: 1 });
+  assert.equal(listed.cut, false);
+  assert.equal(listed.rateLimit, undefined, 'a budget that is not low is not mentioned');
+
+  /* A cap is a cap, and says so. */
+  const capped = withMiro(miroAnswering(), () => call('listItems').run(miro, MIRO_BOARD, '', 2, ''));
+  assert.equal(capped.shown, 2);
+  assert.equal(capped.cut, true);
+  assert.match(capped.note, /only the first 2 items are listed/);
+
+  /* Several types are asked one by one, connectors from their own list with both ends named. */
+  const typed = miroAnswering();
+  const both = withMiro(typed, () => call('listItems').run(miro, MIRO_BOARD, 'stickies, connectors, frame', 200, ''));
+  assert.deepEqual(typed.asked.map((one) => one.url.replace('https://api.miro.com', '')).slice(0, 2), [
+    `${MIRO_PATH}/items?type=sticky_note&limit=50`, `${MIRO_PATH}/items?type=frame&limit=50`,
+  ]);
+  const line = both.items.find((one) => one.type === 'connector');
+  assert.equal(line.caption, 'leads to');
+  assert.equal(line.from, '10');
+  assert.equal(line.fromText, 'Fast & calm\ndeploys');
+  assert.throws(() => call('listItems').run(miro, MIRO_BOARD, 'widgets', 200, ''), /widgets is not an item type/);
+
+  /* A link to one item names its board, so the board may be left out. */
+  const one = withMiro(miroAnswering(), () => call('getItem').run(miro, `https://miro.com/app/board/${MIRO_BOARD}/?moveToWidget=10&cot=14`, ''));
+  assert.deepEqual([one.board, one.id, one.text, one.frameTitle], [MIRO_BOARD, '10', 'Fast', 'Went well']);
+  assert.equal(one.link, `https://miro.com/app/board/${MIRO_BOARD}/?moveToWidget=10&cot=14`);
+  assert.throws(() => call('getItem').run(miro, `https://miro.com/app/board/${MIRO_BOARD}/?moveToWidget=10`, 'uXjVOother='), /on board uXjVO1234ab=, not on uXjVOother=/);
+  assert.throws(() => call('getItem').run(miro, 'abc', MIRO_BOARD), /abc is not a Miro item id/);
+
+  /* An id that is not an item is looked for among the connectors. */
+  const connector = withMiro(miroAnswering(), () => call('getItem').run(miro, '77', MIRO_BOARD));
+  assert.deepEqual([connector.type, connector.from, connector.fromText, connector.toText], ['connector', '10', 'Fast', 'Ship it']);
+
+  /* The connection's default board answers where a call names none. */
+  const fallback = withMiro(miroAnswering(), () => call('getBoard').run(miroConnection({ defaultBoard: `https://miro.com/app/board/${MIRO_BOARD}/` }), ''));
+  assert.deepEqual([fallback.name, fallback.yourRole], ['Retro', 'editor']);
+});
+
+test('every miro change is refused, with nothing sent, until the connection allows changes', async () => {
+  const { call } = await miroPlugin();
+  const miro = miroConnection({ defaultBoard: MIRO_BOARD });
+  const fake = miroAnswering();
+  const attempts = {
+    createStickyNote: ['hi'],
+    createStickyNotes: [['a', 'b']],
+    createText: ['hi'],
+    createShape: ['hi'],
+    createCard: ['hi'],
+    createFrame: ['Ideas'],
+    createConnector: ['10', '12'],
+    updateItem: ['10', '', 'new words'],
+    deleteItem: ['10'],
+    tagItem: ['10', 'Urgent'],
+    untagItem: ['10', 'Urgent'],
+    createBoard: ['New'],
+    copyBoard: [MIRO_BOARD],
+  };
+  withMiro(fake, () => {
+    for (const [name, args] of Object.entries(attempts)) {
+      assert.throws(() => call(name).run(miro, ...args), new RegExp(`${name} changes Miro, and this Miro connection does not allow changes - nothing was sent`), name);
+    }
+  });
+  assert.deepEqual(fake.asked, [], 'nothing reached Miro');
+});
+
+test('miro lays a brainstorm out as a grid in a new frame, sized to fit, twenty notes at a time', async () => {
+  const { call } = await miroPlugin();
+  const miro = miroConnection({ defaultBoard: MIRO_BOARD, allowChanges: 'yes' });
+  const fake = miroAnswering();
+  const notes = Array.from({ length: 25 }, (_, index) => (index === 0 ? { content: 'a < b\nand c', color: 'pink' } : `idea ${index}`));
+  const laid = withMiro(fake, () => call('createStickyNotes').run(miro, notes, '', '', 'Ideas', 'yellow', {}));
+
+  /* The frame goes right of everything on the board, which ends with the card at x 1000, 200 wide. */
+  const framed = fake.asked.find((one) => one.method === 'POST' && one.url.endsWith('/frames'));
+  const columns = 5;
+  const width = 199;
+  const height = 228;
+  const gap = 40;
+  assert.deepEqual(framed.body.geometry, { width: columns * width + 4 * gap + 200, height: 5 * height + 4 * gap + 200 });
+  assert.equal(framed.body.position.x - framed.body.geometry.width / 2, 1100 + 200);
+  assert.equal(laid.frameCreated.title, 'Ideas');
+
+  /* Twenty, then five, every one in the new frame. */
+  const bulks = fake.asked.filter((one) => one.url.endsWith('/items/bulk'));
+  assert.deepEqual(bulks.map((one) => one.body.length), [20, 5]);
+  const sent = bulks.flatMap((one) => one.body);
+  assert.ok(sent.every((one) => one.parent.id === '901' && one.type === 'sticky_note'));
+  /* Plain text escaped and its lines kept; a colour per note where it named one. */
+  assert.equal(sent[0].data.content, '<p>a &lt; b</p><p>and c</p>');
+  assert.equal(sent[0].style.fillColor, 'pink');
+  assert.equal(sent[1].style.fillColor, 'yellow');
+
+  /* Nothing overlaps, and everything is inside the frame. */
+  const boxes = sent.map((one) => ({ left: one.position.x - width / 2, right: one.position.x + width / 2, top: one.position.y - (width * height / 199) / 2, bottom: one.position.y + (width * height / 199) / 2 }));
+  for (const [index, box] of boxes.entries()) {
+    assert.ok(box.left >= 0 && box.top >= 0 && box.right <= framed.body.geometry.width && box.bottom <= framed.body.geometry.height, `note ${index} is outside the frame`);
+    for (const other of boxes.slice(index + 1)) {
+      assert.ok(box.right <= other.left || other.right <= box.left || box.bottom <= other.top || other.bottom <= box.top, 'two notes overlap');
+    }
+  }
+  assert.equal(laid.created, 25);
+  assert.deepEqual([laid.grid.columns, laid.grid.rows], [5, 5]);
+});
+
+test('miro puts notes below what a frame holds, grows the frame in place, and keeps what it made when Miro refuses the rest', async () => {
+  const { call } = await miroPlugin();
+  const miro = miroConnection({ defaultBoard: MIRO_BOARD, allowChanges: 'yes' });
+  let bulks = 0;
+  const fake = miroAnswering({
+    [`POST ${MIRO_PATH}/items/bulk`]: (what) => {
+      bulks += 1;
+      if (bulks === 2) return { status: 429, headers: { 'X-RateLimit-Limit': '100000', 'X-RateLimit-Remaining': '0', 'X-RateLimit-Reset': String(Math.floor(Date.now() / 1000) + 30) }, body: '{}', json: {} };
+      return { status: 201, headers: {}, body: '', json: { data: what.body.map((one, index) => ({ id: String(2000 + index), type: 'sticky_note', data: one.data, position: one.position, parent: one.parent })) } };
+    },
+  });
+  const notes = Array.from({ length: 24 }, (_, index) => `note ${index}`);
+  const laid = withMiro(fake, () => call('createStickyNotes').run(miro, notes, '', 'https://miro.com/app/board/uXjVO1234ab=/?moveToWidget=900', '', 'light_yellow', { columns: 6 }));
+
+  /* The child ends at 214 + 228/2 = 328, so the grid starts a margin below it. */
+  const first = fake.asked.find((one) => one.url.endsWith('/items/bulk')).body[0];
+  assert.equal(first.position.y - (199 * 228 / 199) / 2, 328 + 100);
+  assert.equal(first.position.x - 199 / 2, 100);
+
+  /* Four rows of 228 and gaps do not fit in 600, so the frame grew - its top-left (-500, -300) kept. */
+  const grown = fake.asked.find((one) => one.method === 'PATCH');
+  assert.equal(grown.body.position.x - grown.body.geometry.width / 2, -500);
+  assert.equal(grown.body.position.y - grown.body.geometry.height / 2, -300);
+  assert.ok(grown.body.geometry.height >= 428 + 4 * 228 + 3 * 40 + 100);
+  assert.deepEqual(laid.frameGrew.from, { width: 1000, height: 600 });
+
+  /* The first twenty stay made; the rest are named, with when to ask again. */
+  assert.equal(laid.created, 20);
+  assert.deepEqual(laid.notCreated, ['note 20', 'note 21', 'note 22', 'note 23']);
+  assert.match(laid.failed, /credit budget for the minute is spent \(429\) - it resets in (29|30|31) seconds/);
+  assert.match(laid.note, /20 of 24 notes were made/);
+  assert.equal(laid.rateLimit.remaining, 0);
+});
+
+test('miro says a refusal in words, and a spent budget with when it resets', async () => {
+  const { call, plugin } = await miroPlugin();
+  const miro = miroConnection({ defaultBoard: MIRO_BOARD, allowChanges: 'yes' });
+
+  const forbidden = miroAnswering({
+    [`POST ${MIRO_PATH}/sticky_notes`]: () => ({ status: 403, headers: {}, body: '', json: { type: 'error', status: 403, code: 'insufficientPermissions', message: 'Insufficient permissions' } }),
+    [`GET ${MIRO_PATH}/items`]: () => ({ status: 200, headers: {}, body: '', json: { data: [] } }),
+  });
+  assert.throws(
+    () => withMiro(forbidden, () => call('createStickyNote').run(miro, 'hi')),
+    (error) => /Miro answered 403 - insufficientPermissions: Insufficient permissions - the token may not do this - it needs the boards:write scope/.test(error.message) && error.status === 403,
+  );
+  /* On an empty board a free spot is the middle. */
+  const placed = forbidden.asked.find((one) => one.method === 'POST').body;
+  assert.deepEqual([placed.position.x, placed.position.y], [0, 0]);
+
+  const spent = miroAnswering({
+    'GET /v2/boards': () => ({ status: 429, headers: { 'Retry-After': '12' }, body: '', json: { status: 429 } }),
+  });
+  assert.throws(
+    () => withMiro(spent, () => call('listBoards').run(miro, '', 50)),
+    (error) => error.status === 429 && error.retryAfter === 12 && /resets in 12 seconds/.test(error.message),
+  );
+
+  const low = miroAnswering({
+    'GET /v2/boards': () => ({ status: 200, headers: { 'x-ratelimit-limit': '100000', 'x-ratelimit-remaining': '5000', 'x-ratelimit-reset': '40' }, body: '', json: { data: [], total: 0 } }),
+  });
+  const quiet = withMiro(low, () => call('listBoards').run(miro, 'nothing', 50));
+  assert.equal(quiet.rateLimit.resetsInSeconds, 40);
+  assert.match(quiet.rateLimit.note, /only 5000 of this token's 100000 Miro credits/);
+  assert.match(quiet.note, /no board this token can see matches nothing/);
+
+  /* The connection test says who the token is, what it sees, and whether it may change. */
+  const checked = withMiro(miroAnswering(), () => plugin.connectionTypes()[0].check(miro));
+  assert.deepEqual(checked, { ok: true, message: "Ada's token in team Acme works - 1 board visible, scopes boards:read boards:write, default board Retro; changes allowed" });
+  const readOnly = miroAnswering({ 'GET /v1/oauth-token': () => ({ status: 200, headers: {}, body: '', json: { scopes: ['boards:read'], user: { name: 'Ada' } } }) });
+  assert.match(withMiro(readOnly, () => plugin.connectionTypes()[0].check(miro)).message, /no boards:write scope, so every change will be refused/);
+  const gone = miroAnswering({ [`GET ${MIRO_PATH}`]: () => ({ status: 404, headers: {}, body: '', json: {} }) });
+  assert.equal(withMiro(gone, () => plugin.connectionTypes()[0].check(miro)).ok, false);
+});
+
+test('miro sends its token only over https to a plain host, however the address is dressed', async () => {
+  const { call } = await miroPlugin();
+  for (const url of ['https://api.miro.com:x@evil.example', 'https://api.miro.com@evil.example', 'http://api.miro.com', 'https://api.miro.com%2Eevil.example']) {
+    const fake = miroAnswering();
+    const miro = { ...miroConnection({ defaultBoard: MIRO_BOARD }), url };
+    assert.throws(() => withMiro(fake, () => call('listBoards').run(miro, '', 50)), /should be an https address with a plain host/, url);
+    assert.equal(fake.asked.length, 0, `nothing was sent for ${url}`);
+  }
+});
+
+test('miro resizes a sticky note by either side, refuses a text its height in words, and keeps only inline tags in written HTML', async () => {
+  const { call } = await miroPlugin();
+  const miro = miroConnection({ defaultBoard: MIRO_BOARD, allowChanges: 'yes' });
+  const text = miroAnswering({
+    [`GET ${MIRO_PATH}/items/14`]: () => ({ status: 200, headers: {}, body: '', json: miroItem('14', 'text', { data: { content: '<p>hello</p>' } }) }),
+    [`PATCH ${MIRO_PATH}/texts/14`]: (what) => ({ status: 200, headers: {}, body: '', json: miroItem('14', 'text', { data: what.body.data ?? { content: '<p>hello</p>' } }) }),
+  });
+
+  /* A sticky note takes its height alone; Miro keeps its proportions. */
+  const tall = miroAnswering();
+  withMiro(tall, () => call('updateItem').run(miro, '10', '', '', {}, '', { height: 400 }, '', {}));
+  assert.deepEqual(tall.asked.find((one) => one.method === 'PATCH').body, { geometry: { height: 400 } });
+  assert.throws(() => withMiro(miroAnswering(), () => call('updateItem').run(miro, '10', '', '', {}, '', { width: 300, height: 400 }, '', {})), /a sticky note keeps its proportions, so Miro takes its width or its height, not both/);
+
+  /* A text's height follows its words, so asking for one is said rather than dropped. */
+  assert.throws(() => withMiro(text, () => call('updateItem').run(miro, '14', '', '', {}, '', { height: 400 }, '', {})), /a text grows to fit what it says, so Miro takes only its width/);
+  assert.ok(!text.asked.some((one) => one.method === 'PATCH'), 'nothing was changed');
+
+  /* Written HTML: Miro's inline tags kept, everything else shown as text. */
+  const writing = miroAnswering();
+  withMiro(writing, () => call('updateItem').run(
+    miro, '10', '',
+    '<b onclick="x()">bold</b> <script>alert(1)</script><img src=x onerror=alert(1)> <a href="javascript:alert(1)">no</a> <a href="https://example.com/?a=1&amp;b=2" style="x">yes</a> R&D &amp; co<br/>',
+    {}, '', {}, '', {},
+  ));
+  assert.equal(
+    writing.asked.find((one) => one.method === 'PATCH').body.data.content,
+    '<b>bold</b> &lt;script&gt;alert(1)&lt;/script&gt;&lt;img src=x onerror=alert(1)&gt; <a>no</a> <a href="https://example.com/?a=1&amp;b=2">yes</a> R&amp;D &amp; co<br>',
+  );
+});
+
+test('miro tags, updates and deletes the way each kind of item takes it', async () => {
+  const { call } = await miroPlugin();
+  const miro = miroConnection({ defaultBoard: MIRO_BOARD, allowChanges: 'yes' });
+
+  /* A tag the board lacks is made, then put on the note. */
+  const tagging = miroAnswering();
+  const tagged = withMiro(tagging, () => call('tagItem').run(miro, '10', 'Later', '', 'cyan'));
+  assert.deepEqual(tagged.tag, { id: '6', title: 'Later', color: 'cyan' });
+  assert.equal(tagged.tagCreated, true);
+  assert.equal(tagging.asked.at(-1).url, `https://api.miro.com${MIRO_PATH}/items/10?tag_id=6`);
+  /* One it has is found by title in any case, and nothing is made. */
+  const existing = miroAnswering();
+  assert.equal(withMiro(existing, () => call('tagItem').run(miro, '10', 'urgent', '', 'red')).tag.id, '5');
+  assert.ok(!existing.asked.some((one) => one.method === 'POST' && one.url.endsWith('/tags')));
+  assert.throws(() => withMiro(miroAnswering(), () => call('tagItem').run(miro, '13', 'Urgent', '', 'red')), /a shape cannot carry a tag - Miro tags only sticky notes and cards/);
+
+  /* An update goes to the endpoint of the item's own type, colour checked as that type takes it. */
+  const updating = miroAnswering();
+  const updated = withMiro(updating, () => call('updateItem').run(miro, '10', '', 'Faster', { x: 10, y: 20 }, 'green', {}, '', {}));
+  const patch = updating.asked.find((one) => one.method === 'PATCH');
+  assert.equal(patch.url, `https://api.miro.com${MIRO_PATH}/sticky_notes/10`);
+  assert.deepEqual(patch.body, { data: { content: '<p>Faster</p>' }, style: { fillColor: 'green' }, position: { x: 10, y: 20, origin: 'center' } });
+  assert.equal(updated.before.text, 'Fast');
+  assert.equal(updated.text, 'Faster');
+  assert.throws(() => withMiro(miroAnswering(), () => call('updateItem').run(miro, '10', '', '', {}, '#123456', {}, '', {})), /#123456 is not a sticky note colour/);
+
+  /* A connector is deleted through the connectors, and the answer says what it was. */
+  const deleting = miroAnswering();
+  const deleted = withMiro(deleting, () => call('deleteItem').run(miro, '77'));
+  assert.equal(deleting.asked.at(-1).method, 'DELETE');
+  assert.equal(deleting.asked.at(-1).url, `https://api.miro.com${MIRO_PATH}/connectors/77`);
+  assert.deepEqual([deleted.deleted.type, deleted.deleted.from, deleted.deleted.to], ['connector', '10', '12']);
 });
