@@ -1268,10 +1268,13 @@ test('the agents post refuses an attachment carrying bytes', async () => {
     'a key goes down the key path, and says so when it names nothing',
   );
 
-  /* And the function takes the bytes its tool refuses, reaching the question of where to upload. */
+  /*
+   * And the function takes the bytes its tool refuses, getting past them to
+   * the post itself - which comes first since 1.43.0, the files after it.
+   */
   assert.throws(
     () => behind.run('', 'C1', 'hi', '', [{ filename: 'a.png', base64: 'UE5H' }]),
-    /no Slack to upload through/,
+    /could not post the message/,
     'the workflow surface still carries bytes',
   );
 });
@@ -1324,9 +1327,10 @@ test('a post attachment named by key is sent as what the key holds: text as text
   }
 
   assert.equal(asked.length, 3);
-  assert.deepEqual(asked[0], { filename: 'notes.md', content: '# Notes\n\nplain markdown, not base64' }, 'text goes as content');
-  assert.deepEqual(asked[1], { filename: 'pic.png', base64: 'iVBORw0KGgo=' }, 'bytes go as base64');
-  assert.deepEqual(asked[2], { filename: 'old.txt', content: 'words from a server that kept no kind' }, 'no kind and not base64 is text');
+  /* Each into the conversation the message went to (1.43.0): a file shared to no channel is seen by nobody. */
+  assert.deepEqual(asked[0], { filename: 'notes.md', content: '# Notes\n\nplain markdown, not base64', channel: 'C1' }, 'text goes as content');
+  assert.deepEqual(asked[1], { filename: 'pic.png', base64: 'iVBORw0KGgo=', channel: 'C1' }, 'bytes go as base64');
+  assert.deepEqual(asked[2], { filename: 'old.txt', content: 'words from a server that kept no kind', channel: 'C1' }, 'no kind and not base64 is text');
 });
 
 test('the agents uploadBinary takes a key and has nowhere to put bytes', async () => {
@@ -5982,13 +5986,20 @@ test('slack uploads go through the connection, and without SLACK_UPLOAD_FILE ans
       { url: 'https://example.com/r.pdf', title: 'The report', filetype: 'pdf', channel: 'C1' },
     ]);
 
-    /* post uploads its file attachments through the connection it posts through. */
+    /*
+     * post sends its words, then uploads its files into the same conversation,
+     * both through the connection it posts through - the file a card under the
+     * message, not a link in it (1.43.0).
+     */
     const other = { id: 9, type: 'SLACK' };
     call('post').run(other, 'C1', 'see', '', [{ filename: 'q.csv', content: 'x' }]);
-    const [uploaded, posted] = asked.splice(0);
-    assert.equal(uploaded[1], other);
+    const [posted, uploaded] = asked.splice(0);
+    assert.equal(posted[0], 'post');
     assert.equal(posted[1], other);
-    assert.match(posted[3], /<https:\/\/acme\.slack\.com\/files\/U1\/F1\/a\.csv\| >$/);
+    assert.equal(posted[3], 'see');
+    assert.equal(uploaded[0], 'upload');
+    assert.equal(uploaded[1], other);
+    assert.equal(uploaded[2].channel, 'C1');
 
     /* Slack's own refusal is the answer, and a token left in the settings is not read. */
     answer = { error: 'missing_scope' };

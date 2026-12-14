@@ -769,7 +769,24 @@ function toHang(settings, attachments) {
       files.push(typeof got.text === 'string' ? { filename: name, content: got.text } : { filename: name, base64: got.base64 });
       continue;
     }
-    if (one !== null && typeof one === 'object') files.push(one);
+    if (one !== null && typeof one === 'object') {
+      /*
+       * Read now, before the message goes: a key that names nothing, or a map
+       * that names no file, must stop the post rather than leave a message
+       * saying "attached" over nothing.
+       */
+      const contentKey = at(one, 'contentKey');
+      if (typeof contentKey === 'string' && contentKey.length > 0) {
+        const kept = keptUnder(contentKey);
+        const filename = at(one, 'filename');
+        files.push(kept.text !== undefined ? { filename, content: kept.text } : { filename, base64: kept.base64 });
+        continue;
+      }
+      if (!['content', 'base64', 'url'].some((field) => typeof at(one, field) === 'string')) {
+        throw new Error('an attachment map says which file by contentKey, content or url, and none was set');
+      }
+      files.push(one);
+    }
   }
   return { files, links };
 }
@@ -781,16 +798,10 @@ function hang(settings, one, channel, threadTs, connection) {
   const content = at(one, 'content');
   const base64 = at(one, 'base64');
   const url = at(one, 'url');
-  const contentKey = at(one, 'contentKey');
 
+  // A key was read into content or base64 by toHang, before the message went.
   let hosted;
-  if (typeof contentKey === 'string' && contentKey.length > 0) {
-    const kept = keptUnder(contentKey);
-    hosted =
-      kept.text !== undefined
-        ? uploadedText(settings, named, kept.text, channel, '', threadTs, connection)
-        : uploadedBytes(settings, named, kept.base64, channel, '', threadTs, connection);
-  } else if (typeof base64 === 'string') {
+  if (typeof base64 === 'string') {
     hosted = uploadedBytes(settings, named, base64, channel, '', threadTs, connection);
   } else if (typeof content === 'string') {
     hosted = uploadedText(settings, named, content, channel, '', threadTs, connection);
@@ -2783,7 +2794,34 @@ Three rules:
   applies - upload it, and the reader gets the thing rather than directions to
   it.
 - **Short labels.** A link's text is a few words - \`the run\`, \`page 4\`.
-  Never a sentence, and never the prompt a picture was generated from.`,
+  Never a sentence, and never the prompt a picture was generated from.
+
+## Then look: did the file arrive?
+
+A call that answered is not a file a person can open. An upload can be
+refused after the message went, land in a channel instead of the thread, or
+arrive as a text snippet of base64 instead of the picture - and the answer you
+got back reads the same either way. So after every post with \`attachments\`,
+and every \`slack_upload\` or \`slack_uploadBinary\`, check before you say it is
+there:
+
+    slack_readThread {"channel": "C0BQE04E273", "threadTs": "1790517875.472569"}
+
+Every file you sent is in what that answers, under the thread you meant, with
+the name and type you gave it - a \`.png\` as an image, a \`.pdf\` as a PDF.
+For one message, \`slack_listAttachments\` with its channel and \`ts\` answers
+the same thing, permalink included.
+
+- **It is there:** say so in a few words, and nothing more - the reader can
+  see it.
+- **It is missing, or not what you sent:** upload it again the way the table
+  above says, into the same \`threadTs\`, and check again. Once.
+- **It is still not there:** say plainly that the file did not reach Slack and
+  what Slack answered. Never write "attached below" over nothing.
+
+Without \`slack_readThread\` or \`slack_listAttachments\` among your tools you
+cannot look, so do not claim to have: say what you sent and that you could
+not check it.`,
       }),
 
       new OrknuxSkill({
