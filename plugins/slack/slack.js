@@ -741,74 +741,65 @@ function inline(text, parked) {
 }
 
 /**
- * The permalinks `post` attaches, from whatever a caller passed as attachments.
+ * What `post` hangs on its message, sorted before anything is sent: the files
+ * it will upload into the conversation, and the links it can only quote.
  *
- * A string is a file already on Slack and is used as it is - the cheap path,
- * and the one that needs no token at all. A map is a file that does not exist
- * yet: it is uploaded here, through the connection the message is posted
- * through - a permalink from one Slack means nothing in another - and what
- * comes back is its permalink, so both kinds end up in the same list.
- *
- * Uploaded *without* a channel, deliberately. Sharing at upload time makes
- * Slack post the file as its own message, which is a second message nobody
- * asked for and which arrives before the text explaining it. A permalink in
- * the message that follows is Slack's own way of hanging a file on a message
- * somebody wrote.
+ * A map is a file that is not on Slack yet - a key, text, bytes or a url - and
+ * is uploaded as it is. A string is a file already on Slack: its id is read
+ * off the permalink and its bytes fetched through the connection, so it can be
+ * put where the message goes; one whose id cannot be read, or that cannot be
+ * fetched, is quoted as a link instead, which is all there is to do with it.
  */
-function attaching(settings, attachments, connection) {
-  if (!Array.isArray(attachments)) {
-    return [];
-  }
+function toHang(settings, attachments) {
+  const files = [];
   const links = [];
+  if (!Array.isArray(attachments)) {
+    return { files, links };
+  }
   for (const one of attachments) {
     if (typeof one === 'string') {
-      if (one.length > 0) links.push(one);
+      if (one.length === 0) continue;
+      const id = /\/(F[A-Z0-9]{6,})(?:\/|$)/.exec(one);
+      const got = id === null ? null : orknux.slack.download(settings.slack, id[1]);
+      if (got === null || got.error !== undefined) {
+        links.push(one);
+        continue;
+      }
+      const name = at(at(got, 'file'), 'name') ?? id[1];
+      files.push(typeof got.text === 'string' ? { filename: name, content: got.text } : { filename: name, base64: got.base64 });
       continue;
     }
-    if (one === null || typeof one !== 'object') {
-      continue;
-    }
-
-    const filename = at(one, 'filename');
-    const named = typeof filename === 'string' ? filename : '';
-    const content = at(one, 'content');
-    const base64 = at(one, 'base64');
-    const url = at(one, 'url');
-    const contentKey = at(one, 'contentKey');
-
-    let hosted;
-    if (typeof contentKey === 'string' && contentKey.length > 0) {
-      /*
-       * The way bytes reach this function without being typed: a key the tool
-       * that made them answered, and what it names never left the server.
-       */
-      const kept = keptUnder(contentKey);
-      hosted =
-        kept.text !== undefined
-          ? uploadedText(settings, named, kept.text, '', '', '', connection)
-          : uploadedBytes(settings, named, kept.base64, '', '', '', connection);
-    } else if (typeof base64 === 'string') {
-      /*
-       * Still here, for the workflow node that has bytes and no session to
-       * have kept them in. The agents' `post` refuses this before it arrives -
-       * see `tools()` - because a model always has a key and typing bytes into
-       * a tool call is the thing that does not survive.
-       */
-      hosted = uploadedBytes(settings, named, base64, '', '', '', connection);
-    } else if (typeof content === 'string') {
-      hosted = uploadedText(settings, named, content, '', '', '', connection);
-    } else if (typeof url === 'string') {
-      hosted = uploadedFromUrl(settings, url, named, '', '', '', connection);
-    } else {
-      throw new Error(
-        'an attachment map says which file by contentKey, content or url, and none was set',
-      );
-    }
-    if (typeof hosted.permalink === 'string' && hosted.permalink.length > 0) {
-      links.push(hosted.permalink);
-    }
+    if (one !== null && typeof one === 'object') files.push(one);
   }
-  return links;
+  return { files, links };
+}
+
+/** One file of `post`'s, uploaded into the channel or thread its message went to; answers its permalink. */
+function hang(settings, one, channel, threadTs, connection) {
+  const filename = at(one, 'filename');
+  const named = typeof filename === 'string' ? filename : '';
+  const content = at(one, 'content');
+  const base64 = at(one, 'base64');
+  const url = at(one, 'url');
+  const contentKey = at(one, 'contentKey');
+
+  let hosted;
+  if (typeof contentKey === 'string' && contentKey.length > 0) {
+    const kept = keptUnder(contentKey);
+    hosted =
+      kept.text !== undefined
+        ? uploadedText(settings, named, kept.text, channel, '', threadTs, connection)
+        : uploadedBytes(settings, named, kept.base64, channel, '', threadTs, connection);
+  } else if (typeof base64 === 'string') {
+    hosted = uploadedBytes(settings, named, base64, channel, '', threadTs, connection);
+  } else if (typeof content === 'string') {
+    hosted = uploadedText(settings, named, content, channel, '', threadTs, connection);
+  } else if (typeof url === 'string') {
+    hosted = uploadedFromUrl(settings, url, named, channel, '', threadTs, connection);
+  } else {
+    throw new Error('an attachment map says which file by contentKey, content or url, and none was set');
+  }
+  return at(hosted, 'permalink');
 }
 
 /**
@@ -2395,7 +2386,7 @@ export default class Slack extends OrknuxPlugin {
           {
             name: 'permalink',
             kind: 'string',
-            description: "The link to it. Put this in a later post's attachments to show it again.",
+            description: "The link to it. Put this in a later post's attachments to show the file there too.",
           },
         ],
       }),
@@ -3253,8 +3244,9 @@ it notifies nobody else.`,
           'whether a key holds text or bytes, so either goes up as what it is. Pass the channel id (not a ' +
           '#name), a filename whose extension says what the file is (report.pdf, data.csv), what the ' +
           'sharing message should say, and a threadTs to share inside a thread - ' +
-          'empty for the channel itself. Pass an empty channel to only upload: the answered permalink ' +
-          'then goes in a later post\'s attachments. Slack hosts what it is given but draws only pictures ' +
+          'empty for the channel itself. Always pass the channel the conversation is in: a file uploaded ' +
+          'with an empty channel is shared nowhere and nobody can see it - to send files with a message, ' +
+          'give them to post\'s attachments instead. Slack hosts what it is given but draws only pictures ' +
           'in a message - an SVG arrives as a file card, so upload a PNG where somebody should see it. ' +
           'This call posts a message - the comment is its text. Your own answer is posted to the same conversation as well, by the run rather than by you, so whatever you say after this call arrives as a SECOND message. Caption the file in the comment - that is your message to them, and it is sent the moment this call returns. Then END THE TURN WITH finish_answer, which stops your answer going out after it as a second message. Its own answer argument is for a later step of the workflow rather than for the reader, so leave it out unless something downstream needs it. Write a real answer instead where finish_answer is not among your tools, or where you have something the comment did not say - what to look at, what you could not do, what you would do next. Never write that you have nothing to add, and never answer with nothing at all: an empty answer is read as a failed turn and does the work again, which is how a channel ends up with the same picture twice. ' +
           'Answers the file\'s id and permalink.',
@@ -3924,11 +3916,11 @@ it notifies nobody else.`,
           '[link](url) arrives as one, while text already written as mrkdwn is left alone and ' +
           'code is never touched. Pass the channel id (or a #name), what to say, and a ' +
           'threadTs to reply inside a thread - or an empty threadTs to post to the channel itself. ' +
-          'attachments hangs files on the message, and takes either kind: a permalink string for a ' +
-          'file already on Slack (as an event or readThread carries it), or a map for one that is ' +
-          'not there yet - {filename, content} for text like a CSV, {filename, base64} for bytes ' +
-          'like a PDF (pdf_fromHtml answers base64 ready for this), or {url} to copy a file from a ' +
-          'url. The maps are uploaded first, through the same connection; permalinks need nothing. ' +
+          'attachments puts files in the conversation right after the message, in the same thread or ' +
+          'channel, as cards people open: a map for a file not on Slack yet - {filename, contentKey} ' +
+          'for a file a tool made or kept (the usual way), {filename, content} for text like a CSV, ' +
+          '{filename, base64} for bytes, or {url} to copy a file from a url - or a permalink string ' +
+          'for a file already on Slack, which is read back and put there too. ' +
           'Pass an empty array for ' +
           'none. Pass the connection the event came in on, or an empty string to use the configured ' +
           'one. An empty string is always safe: a connection named by an older event may since have been deleted. This call posts a message - text is its words. Your own answer is posted to the same conversation as well, by the run rather than by you, so whatever you say after this call arrives as a SECOND message. Say it once, here, then end the turn with finish_answer so your answer is not sent after it as a second message - leaving its answer argument out, since that is for a later step of the workflow and not for the reader. Write a real answer instead where finish_answer is not among your tools, or where you have something this message did not say, and never answer with nothing at all - that is read as a failed turn and the work is done again. Answers the channel and the new message\'s ts.',
@@ -3955,10 +3947,20 @@ it notifies nobody else.`,
            * nothing has to be called first: a message composed as markdown
            * arrives as the bold and the links it was meant to be.
            */
+          /*
+           * The files go into the conversation itself, after the words. A
+           * file uploaded with no channel and linked from the message is a
+           * file Slack shows nobody: it was never shared, so the link drew
+           * nothing and an agent was told its attachments had arrived. Each
+           * file is uploaded where the message went - the thread it answers,
+           * or the channel - so it arrives as the card a person sees. A link
+           * to a file already on Slack is read back and put there the same
+           * way; one that cannot be read stays a link in the text.
+           */
+          const { files, links } = toHang(this.settings, attachments);
           let said = mrkdwn(text);
-          const linked = attaching(this.settings, attachments, connection);
-          if (linked.length > 0) {
-            said = `${said}${linked.map((one) => ` <${one}| >`).join('')}`;
+          if (links.length > 0) {
+            said = `${said}${links.map((one) => ` <${one}| >`).join('')}`;
           }
 
           const posted = through(
@@ -3969,7 +3971,8 @@ it notifies nobody else.`,
           if (posted.error !== undefined) {
             throw new Error(`could not post the message: ${posted.error}`);
           }
-          return posted;
+          const hung = files.map((one) => hang(this.settings, one, channel, threadTs || '', connection));
+          return hung.length === 0 ? posted : { ...posted, files: hung };
         },
       }),
 
@@ -4555,8 +4558,8 @@ it notifies nobody else.`,
           'filename whose extension says what the content is (report.csv, diagram.mmd), the content ' +
           'itself, what the sharing message should say, and a threadTs to share inside a thread - ' +
           'This call posts a message - the comment is its text. Your own answer is posted to the same conversation as well, by the run rather than by you, so whatever you say after this call arrives as a SECOND message. Caption the file in the comment - that is your message to them, and it is sent the moment this call returns. Then END THE TURN WITH finish_answer, which stops your answer going out after it as a second message. Its own answer argument is for a later step of the workflow rather than for the reader, so leave it out unless something downstream needs it. Write a real answer instead where finish_answer is not among your tools, or where you have something the comment did not say - what to look at, what you could not do, what you would do next. Never write that you have nothing to add, and never answer with nothing at all: an empty answer is read as a failed turn and does the work again, which is how a channel ends up with the same picture twice. ' +
-          'empty for the channel itself. Pass an empty channel to only upload: the answered permalink ' +
-          'then goes in a later post\'s attachments. Text only - a PDF or an image cannot travel this ' +
+          'empty for the channel itself. Always pass the channel the conversation is in: a file ' +
+          'uploaded with an empty channel is shared nowhere and nobody can see it. Text only - a PDF or an image cannot travel this ' +
           'way; give remoteFile its url instead. Where a tool answered a key for what it made, ' +
           'PASS THAT as contentKey and leave content empty: the bytes are taken off the server ' +
           'instead of out of what you type back, which is the one thing that stops a long file ' +
