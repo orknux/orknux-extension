@@ -71,6 +71,7 @@ const BRANDED = [
   { plugin: 'gmail', from: 'simple', icon: 'siGmail' },
   { plugin: 'confluence', from: 'simple', icon: 'siConfluence' },
   { plugin: 'figma', from: 'simple', icon: 'siFigma' },
+  { plugin: 'grafana', from: 'simple', icon: 'siGrafana' },
   { plugin: 'jira', from: 'simple', icon: 'siJira' },
   { plugin: 'jenkins', from: 'simple', icon: 'siJenkins' },
   { plugin: 'kafka', from: 'simple', icon: 'siApachekafka' },

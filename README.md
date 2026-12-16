@@ -118,6 +118,15 @@ restart` does, or deletes a pod. A Secret's values never come back.
 
     https://raw.githubusercontent.com/michjak-szymanski/orknux-extension/main/plugins/rancher/rancher.js
 
+**[grafana](plugins/grafana/grafana.js)** reads what a Grafana shows -
+dashboards and their panels' queries, the numbers behind a panel with the
+dashboard's variables written in, any query of a data source Grafana knows, a
+panel as a picture, firing alerts and rules, silences and annotations - and
+annotates, silences and lifts a silence. A Grafana webhook contact point can
+start a workflow through `grafana_verify`.
+
+    https://raw.githubusercontent.com/michjak-szymanski/orknux-extension/main/plugins/grafana/grafana.js
+
 **[azure](plugins/azure/azure.js)** reads Azure through Resource Manager with
 a service principal - subscriptions and resource groups, virtual machines and
 whether they are running, web apps, any resource by id, metrics, the Activity

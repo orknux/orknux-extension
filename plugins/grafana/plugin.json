@@ -1,0 +1,16 @@
+{
+  "$schema": "https://orknux.ai/marketplace/plugin.schema.json",
+  "key": "grafana",
+  "name": "Grafana",
+  "author": "Orknux",
+  "tags": [
+    "grafana",
+    "observability",
+    "monitoring",
+    "alerting"
+  ],
+  "summary": "Read what a Grafana shows - dashboards, the numbers behind a panel, any query of its data sources, a panel as a picture, firing alerts and annotations - and annotate, silence and unsilence when something is wrong.",
+  "version": "0.1.0",
+  "icon": "icon.svg",
+  "descriptionPath": "README.md"
+}

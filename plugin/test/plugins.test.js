@@ -6425,6 +6425,7 @@ test('the sweeps below are sweeping something', () => {
     'github',
     'gmail',
     'go',
+    'grafana',
     'jenkins',
     'jira',
     'kafka',
@@ -9928,4 +9929,436 @@ test("tubealfred's connection test reads the usage, and proves a key without bil
   assert.equal(wrong.asked.length, 1);
 
   assert.equal(check(tubeConnection({ fields: { language: 'not a code' } })).ok, false);
+});
+
+/* ------------------------------------------------------------- grafana */
+
+test('the grafana plugin declares what the server would accept', async () => {
+  const inspected = await inspect(shipped('grafana'));
+
+  assert.equal(inspected.id, 'grafana');
+  assert.deepEqual(validate(inspected), []);
+
+  /* A connection kind of its own, with a guide and a check that asks Grafana what it is. */
+  assert.equal(inspected.connectionTypes.length, 1);
+  const [kind] = inspected.connectionTypes;
+  assert.equal(kind.name, 'grafana');
+  assert.equal(kind.label, 'Grafana');
+  assert.equal(kind.checks, true);
+  assert.ok(kind.guide.length <= 4000, `the guide is ${kind.guide.length} characters`);
+
+  const webhook = ['verify', 'describeNotification'];
+  for (const declared of inspected.functions.filter((one) => !webhook.includes(one.name))) {
+    assert.deepEqual([declared.params[0].name, declared.params[0].type], ['grafana', 'connection'], `${declared.name} takes Grafana first`);
+  }
+  assert.deepEqual(inspected.parameters.map((one) => [one.name, one.secret]), [['webhookSecret', true]]);
+  assert.deepEqual(inspected.permissions, []);
+  assert.deepEqual(inspected.capabilities, ['NETWORK_REQUEST']);
+  const surface = [
+    'searchDashboards', 'getDashboard', 'listDatasources', 'query', 'panelData', 'renderPanel',
+    'listAlerts', 'listAlertRules', 'listSilences', 'listAnnotations', 'createAnnotation', 'createSilence', 'expireSilence',
+  ];
+  assert.deepEqual(inspected.functions.map((declared) => declared.name), [...surface, ...webhook]);
+  /* The webhook's machinery is a trigger's, not a model's. */
+  assert.deepEqual(inspected.tools.map((declared) => declared.name), surface);
+  /* The writes say they are writes, in the words a model reads before calling; the reads say they only read. */
+  for (const declared of inspected.functions.filter((one) => !webhook.includes(one.name))) {
+    const writes = ['createAnnotation', 'createSilence', 'expireSilence'].includes(declared.name);
+    assert.match(declared.description, writes ? /a write/ : /Reads only\.$/, `${declared.name} says whether it writes`);
+  }
+  assert.equal(inspected.skills.length, 1);
+});
+
+/**
+ * A Grafana served under /grafana, with a Prometheus and a Loki, one
+ * dashboard - a row holding a panel whose query uses the dashboard's
+ * variables, and a library panel on Loki - an alerting API, and annotations;
+ * remembering every request.
+ */
+function grafanaAnswering({ renderer = true } = {}) {
+  const asked = [];
+  const reply = (status, json) => ({ status, headers: {}, body: json === undefined ? '' : JSON.stringify(json), ...(json === undefined ? {} : { json }) });
+  const dashboard = {
+    meta: { url: '/grafana/d/api-uid/api', folderTitle: 'Services', updatedBy: 'ada' },
+    dashboard: {
+      uid: 'api-uid',
+      title: 'API',
+      tags: ['api'],
+      time: { from: 'now-3h', to: 'now' },
+      templating: {
+        list: [
+          { name: 'ds', type: 'datasource', current: { text: 'Prometheus', value: 'prom-uid' } },
+          { name: 'job', type: 'custom', current: { text: 'api', value: 'api' } },
+          {
+            name: 'instance', type: 'query', multi: true, includeAll: true,
+            current: { text: 'All', value: ['$__all'] },
+            options: [{ value: '$__all' }, { value: 'web-1' }, { value: 'web-2' }],
+          },
+        ],
+      },
+      panels: [
+        {
+          type: 'row', title: 'Traffic', collapsed: true,
+          panels: [{
+            id: 2, title: 'Requests', type: 'timeseries', datasource: { uid: '${ds}' },
+            fieldConfig: { defaults: { unit: 'reqps' } },
+            targets: [{ refId: 'A', expr: 'sum(rate(http_requests_total{job="$job", instance=~"$instance"}[$__rate_interval]))', legendFormat: '{{instance}}' }],
+          }],
+        },
+        { id: 3, gridPos: { x: 0, y: 9 }, libraryPanel: { uid: 'lib-1', name: 'Errors' } },
+      ],
+    },
+  };
+  const routes = {
+    'GET /api/frontend/settings': () => reply(200, {
+      buildInfo: { version: '11.3.0' },
+      rendererAvailable: renderer,
+      defaultDatasource: 'Prometheus',
+      datasources: {
+        Prometheus: { uid: 'prom-uid', type: 'prometheus', name: 'Prometheus', isDefault: true, meta: { name: 'Prometheus' } },
+        Loki: { uid: 'loki-uid', type: 'loki', name: 'Loki', meta: { name: 'Loki' } },
+        '-- Grafana --': { uid: 'grafana', type: 'datasource', name: '-- Grafana --' },
+      },
+    }),
+    'GET /api/org': () => reply(200, { id: 1, name: 'Main Org.' }),
+    'GET /api/dashboards/uid/api-uid': () => reply(200, dashboard),
+    'GET /api/search?type=dash-db&query=API&limit=20': () => reply(200, [
+      { uid: 'api-uid', title: 'API', url: '/grafana/d/api-uid/api' },
+      { uid: 'gw-uid', title: 'API gateway', url: '/grafana/d/gw-uid/api-gateway' },
+    ]),
+    'GET /api/search?type=dash-folder&query=services&limit=50': () => reply(200, [{ uid: 'f-1', title: 'Services' }]),
+    'GET /api/search?type=dash-db&tag=api&folderUIDs=f-1&limit=51': () => reply(200, [
+      { uid: 'api-uid', title: 'API', url: '/grafana/d/api-uid/api', folderTitle: 'Services', tags: ['api'] },
+    ]),
+    'GET /api/library-elements/lib-1': () => reply(200, { result: { model: {
+      title: 'Errors', type: 'logs',
+      targets: [{ refId: 'A', datasource: { uid: 'loki-uid', type: 'loki' }, expr: '{job="$job"} |= "error"' }],
+    } } }),
+    'POST /api/ds/query': (what) => {
+      const body = JSON.parse(what.body);
+      const from = Number(body.from);
+      const results = {};
+      for (const query of body.queries) {
+        if (query.datasource.type === 'loki') {
+          results[query.refId] = { frames: [{
+            schema: { fields: [{ name: 'labels', type: 'other' }, { name: 'Time', type: 'time' }, { name: 'Line', type: 'string' }] },
+            data: { values: [[{ job: 'api' }, { job: 'api' }], [from + 2000, from + 1000], ['error: db timeout', 'error: retry']] },
+          }] };
+        } else if (query.expr === 'broken(') {
+          results[query.refId] = { error: 'bad_data: parse error at char 8', status: 400 };
+        } else {
+          /* 250 points rising by one, so the thinning and the sums can be checked. */
+          results[query.refId] = { frames: [{
+            schema: { name: 'A', fields: [
+              { name: 'Time', type: 'time' },
+              { name: 'Value', type: 'number', labels: { instance: 'web-1' }, config: { displayNameFromDS: 'web-1' } },
+            ] },
+            data: { values: [Array.from({ length: 250 }, (_, i) => from + i * 60_000), Array.from({ length: 250 }, (_, i) => i)] },
+          }] };
+        }
+      }
+      return reply(body.queries.some((one) => one.expr === 'broken(') ? 400 : 200, { results });
+    },
+    'GET /api/alertmanager/grafana/api/v2/alerts*': () => reply(200, [
+      {
+        labels: { alertname: 'HighLatency', severity: 'critical', grafana_folder: 'Services', instance: 'web-1', __alert_rule_uid__: 'r-1' },
+        annotations: { summary: 'p99 over 2s', __dashboardUid__: 'api-uid', __panelId__: '2', __value_string__: "[ var='A' value=2.7 ]", runbook_url: 'https://runbooks.example.com/latency' },
+        startsAt: '2026-12-16T09:00:00Z', fingerprint: 'abc', generatorURL: 'https://tools.example.com/grafana/alerting/grafana/r-1/view',
+        status: { state: 'active', silencedBy: [], inhibitedBy: [] },
+      },
+      {
+        labels: { alertname: 'DiskFull', severity: 'warning' }, annotations: {},
+        startsAt: '2026-12-16T10:00:00Z', fingerprint: 'def', generatorURL: '/grafana/alerting/grafana/r-2/view',
+        status: { state: 'active', silencedBy: [] },
+      },
+    ]),
+    'GET /api/prometheus/grafana/api/v1/rules': () => reply(200, { status: 'success', data: { groups: [
+      { name: 'latency', file: 'Services', rules: [
+        { name: 'HighLatency', uid: 'r-1', type: 'alerting', state: 'firing', health: 'ok', duration: 300, query: 'histogram_quantile(0.99, ...)',
+          annotations: { summary: 'p99 over 2s' }, labels: { severity: 'critical' },
+          alerts: [{ state: 'Alerting', activeAt: '2026-12-16T09:00:00Z', value: '2.7', labels: { instance: 'web-1' } }] },
+        { name: 'Calm', uid: 'r-3', type: 'alerting', state: 'inactive', health: 'ok', alerts: [] },
+      ] },
+      { name: 'disks', file: 'Infra', rules: [
+        { name: 'Broken', uid: 'r-4', type: 'alerting', state: 'inactive', health: 'error', lastError: 'datasource not found', alerts: [] },
+        { name: 'cpu:avg', type: 'recording', health: 'ok' },
+      ] },
+    ] } }),
+    'GET /api/alertmanager/grafana/api/v2/silences': () => reply(200, [
+      { id: 's-1', status: { state: 'active' }, matchers: [{ name: 'alertname', value: 'DiskFull', isRegex: false, isEqual: true }], createdBy: 'ada', comment: 'resizing', startsAt: '2026-12-16T10:00:00Z', endsAt: '2026-12-16T12:00:00Z' },
+      { id: 's-0', status: { state: 'expired' }, matchers: [], startsAt: '2026-12-01T10:00:00Z' },
+    ]),
+    'POST /api/alertmanager/grafana/api/v2/silences': () => reply(202, { silenceID: 's-2' }),
+    'DELETE /api/alertmanager/grafana/api/v2/silence/s-1': () => reply(200),
+    'POST /api/annotations': () => reply(200, { id: 42, message: 'Annotation added' }),
+    'GET /api/annotations*': () => reply(200, [
+      { id: 41, time: 1765879200000, timeEnd: 1765879200000, text: 'Deployed 1.3', tags: ['deploy'], dashboardUID: '', panelId: 0, login: 'ci' },
+    ]),
+  };
+  return {
+    asked,
+    request: (what) => {
+      asked.push(what);
+      const path = what.url.replace(/^https:\/\/tools\.example\.com\/grafana/, '');
+      const route = routes[`${what.method} ${path}`] ?? routes[`${what.method} ${path.split('?')[0]}*`];
+      if (route === undefined) return reply(404, { message: `nothing at ${what.method} ${path}` });
+      return route(what);
+    },
+  };
+}
+
+async function grafanaPlugin(settings = {}) {
+  const url = new URL(`../../plugins/grafana/grafana.js`, import.meta.url);
+  const { default: Grafana } = await import(url.href);
+  const plugin = Object.create(Grafana.prototype);
+  Object.defineProperty(plugin, 'settings', { value: Object.freeze(settings) });
+  const functions = plugin.functions();
+  return { plugin, call: (name) => functions.find((one) => one.name === name) };
+}
+
+/* A dashboard's link, pasted as the address: cut back to Grafana, its /grafana kept. */
+const GRAFANA = { id: 1, type: 'HTTP', pluginType: 'grafana/grafana', url: 'https://tools.example.com/grafana/d/api-uid/api?orgId=1', authType: 'BEARER_TOKEN', headers: { Authorization: 'Bearer glsa_abc' } };
+
+test('grafana finds dashboards and panels the way people name them, and says what it is', async () => {
+  const { plugin, call } = await grafanaPlugin();
+  assert.throws(() => call('searchDashboards').run(null), /no Grafana connection was given/);
+  assert.throws(() => call('searchDashboards').run(7), /not a Grafana connection of this plugin's kind/);
+
+  const front = globalThis.orknux.http.request;
+  const fake = grafanaAnswering();
+  let checked;
+  let found;
+  let read;
+  let sources;
+  try {
+    globalThis.orknux.http.request = fake.request;
+    checked = plugin.connectionTypes()[0].check(GRAFANA);
+    found = call('searchDashboards').run(GRAFANA, '', 'api', 'services', 50);
+    /* "API" is no dashboard's uid, so it is a title - and only one is called exactly that. */
+    read = call('getDashboard').run(GRAFANA, 'API');
+    sources = call('listDatasources').run(GRAFANA);
+    assert.throws(() => call('query').run(GRAFANA, 'Tempo', 'x', 'now-1h', 'now', 100), /no data source named or with the uid Tempo - the ones this token may query are Loki \(loki\), Prometheus \(prometheus\)/);
+    assert.throws(() => call('panelData').run(GRAFANA, 'api-uid', 'latency', '', '', {}, 100), /the dashboard has no panel latency - its panels are Requests \(2\), Errors \(3\)/);
+  } finally {
+    globalThis.orknux.http.request = front;
+  }
+
+  assert.equal(fake.asked[0].url, 'https://tools.example.com/grafana/api/frontend/settings');
+  assert.ok(fake.asked.every((one) => one.headers.Authorization === 'Bearer glsa_abc'), 'every request carries the token');
+  assert.deepEqual(checked, { ok: true, message: 'Grafana 11.3.0 - Main Org., 2 data sources this token may query' });
+
+  assert.deepEqual(found.dashboards.map((one) => [one.uid, one.folder, one.url]), [['api-uid', 'Services', 'https://tools.example.com/grafana/d/api-uid/api']]);
+
+  assert.equal(read.uid, 'api-uid');
+  assert.equal(read.url, 'https://tools.example.com/grafana/d/api-uid/api');
+  assert.deepEqual(read.panels.map((one) => [one.id, one.title, one.row, one.type]), [[2, 'Requests', 'Traffic', 'timeseries'], [3, 'Errors', null, 'logs']]);
+  assert.equal(read.panels[1].library, 'Errors');
+  assert.equal(read.panels[1].queries[0].expression, '{job="$job"} |= "error"');
+  assert.deepEqual(read.variables.map((one) => [one.name, one.current]), [['ds', 'Prometheus'], ['job', 'api'], ['instance', 'All']]);
+
+  /* Grafana's own pseudo-sources are nobody's to query. */
+  assert.deepEqual(sources.datasources.map((one) => [one.name, one.type, one.isDefault]), [['Loki', 'loki', false], ['Prometheus', 'prometheus', true]]);
+
+  /* A token Grafana will not take is said as one, and so is something that is not Grafana. */
+  try {
+    globalThis.orknux.http.request = () => ({ status: 401, headers: {}, body: '{"message":"invalid API key"}', json: { message: 'invalid API key' } });
+    assert.throws(() => call('listDatasources').run(GRAFANA), /Grafana refused the token \(401\) for \/api\/frontend\/settings - check the connection's secret is a service account token/);
+    globalThis.orknux.http.request = () => ({ status: 200, headers: {}, body: '<!doctype html><title>Grafana</title>' });
+    assert.throws(() => call('listDatasources').run(GRAFANA), /answered \/api\/frontend\/settings with something other than Grafana's API/);
+  } finally {
+    globalThis.orknux.http.request = front;
+  }
+});
+
+test("grafana reads a panel's numbers with the dashboard's variables written in, as the browser would", async () => {
+  const { call } = await grafanaPlugin();
+  const front = globalThis.orknux.http.request;
+  const fake = grafanaAnswering();
+  let all;
+  let one;
+  let logs;
+  let direct;
+  let broken;
+  try {
+    globalThis.orknux.http.request = fake.request;
+    all = call('panelData').run(GRAFANA, 'https://tools.example.com/grafana/d/api-uid/api?orgId=1', 'requests', '', '', {}, 50);
+    one = call('panelData').run(GRAFANA, 'api-uid', '2', 'now-1h', 'now', { instance: 'web-3' }, 100);
+    logs = call('panelData').run(GRAFANA, 'api-uid', 'Errors', '', '', {}, 100);
+    direct = call('query').run(GRAFANA, '', 'up', 'now-1h', 'now', 100);
+    broken = call('query').run(GRAFANA, 'Prometheus', 'broken(', 'now-1h', 'now', 100);
+    assert.throws(() => call('query').run(GRAFANA, '', 'up', 'now', 'now-1h', 100), /from .* is not before to/);
+    assert.throws(() => call('query').run(GRAFANA, '', 'up', 'yesterday-ish', 'now', 100), /from is yesterday-ish, which is not a time this reads/);
+  } finally {
+    globalThis.orknux.http.request = front;
+  }
+
+  const sent = fake.asked.filter((one) => one.method === 'POST' && one.url.endsWith('/api/ds/query')).map((one) => JSON.parse(one.body));
+
+  /* All is every option, as a regex; the data source variable is the Prometheus it names; Grafana's own $__ are left to it. */
+  assert.equal(sent[0].queries[0].expr, 'sum(rate(http_requests_total{job="api", instance=~"(web-1|web-2)"}[$__rate_interval]))');
+  assert.deepEqual(sent[0].queries[0].datasource, { uid: 'prom-uid', type: 'prometheus' });
+  assert.equal(sent[0].queries[0].legendFormat, '{{instance}}', 'the rest of the target goes as the panel has it');
+  /* Saved with neither range nor instant, which the browser reads as a range - and Prometheus as nothing. */
+  assert.equal(sent[0].queries[0].range, true);
+  assert.equal(sent[2].queries[0].queryType, 'range');
+  assert.equal(Number(sent[0].to) - Number(sent[0].from), 3 * 3_600_000, "the dashboard's own range, three hours");
+  assert.equal(sent[1].queries[0].expr, 'sum(rate(http_requests_total{job="api", instance=~"web-3"}[$__rate_interval]))');
+
+  /* 250 points thinned to about 50, the last one kept, and summed over all 250. */
+  const [series] = all.results[0].series;
+  assert.equal(series.name, 'web-1');
+  assert.equal(series.count, 250);
+  assert.ok(series.points.length <= 51, `${series.points.length} points`);
+  assert.equal(series.points.at(-1).value, 249);
+  assert.deepEqual([series.min, series.max, series.mean, series.last], [0, 249, 124.5, 249]);
+  assert.match(series.thinned, /every 5th of 250 points/);
+  assert.equal(all.unit, 'reqps');
+  assert.equal(all.queries[0].expression, sent[0].queries[0].expr);
+  assert.match(all.url, /^https:\/\/tools\.example\.com\/grafana\/d\/api-uid\/api\?viewPanel=2&from=\d+&to=\d+&var-ds=prom-uid&var-job=api&var-instance=%24__all$/);
+
+  /* The library panel is fetched and runs on its own Loki. */
+  assert.equal(sent[2].queries[0].expr, '{job="api"} |= "error"');
+  assert.equal(sent[2].queries[0].datasource.uid, 'loki-uid');
+  assert.deepEqual(logs.results[0].logs.map((line) => line.line), ['error: db timeout', 'error: retry']);
+
+  /* Left empty, the default data source, asked for a range. */
+  assert.deepEqual([sent[3].queries[0].datasource.uid, sent[3].queries[0].expr, sent[3].queries[0].range], ['prom-uid', 'up', true]);
+  assert.equal(direct.datasource, 'Prometheus');
+  /* A query the data source refused comes back with its words rather than as a 400. */
+  assert.equal(broken.error, 'bad_data: parse error at char 8');
+});
+
+test('grafana lists alerts and rules, silences narrowly with a reason, and annotates', async () => {
+  const { call } = await grafanaPlugin();
+  const front = globalThis.orknux.http.request;
+  const fake = grafanaAnswering();
+  let alerts;
+  let firing;
+  let erring;
+  let silences;
+  let silence;
+  let lifted;
+  let mark;
+  let marks;
+  try {
+    globalThis.orknux.http.request = fake.request;
+    alerts = call('listAlerts').run(GRAFANA, 'severity=critical, alertname=~"High.*"', false, 100);
+    firing = call('listAlertRules').run(GRAFANA, 'firing', '', '', 100);
+    erring = call('listAlertRules').run(GRAFANA, 'error', '', '', 100);
+    silences = call('listSilences').run(GRAFANA, false);
+    silence = call('createSilence').run(GRAFANA, 'alertname="HighLatency", instance="web-1"', 'Ada: rolling back 1.4', '90m');
+    lifted = call('expireSilence').run(GRAFANA, 's-1');
+    mark = call('createAnnotation').run(GRAFANA, 'Rolled back to 1.3', 'deploy, api', 'api-uid', 'Requests', '', '');
+    marks = call('listAnnotations').run(GRAFANA, '', 'now-24h', 'now', 'deploy', 50);
+
+    assert.throws(() => call('listAlertRules').run(GRAFANA, 'burning', '', '', 100), /burning is not a state an alert rule is in/);
+    assert.throws(() => call('createSilence').run(GRAFANA, 'alertname=~".*"', 'all of it', '2h'), /match every alert/);
+    assert.throws(() => call('createSilence').run(GRAFANA, 'alertname="DiskFull"', '', '2h'), /say why, in comment/);
+    assert.throws(() => call('createSilence').run(GRAFANA, 'alertname="DiskFull"', 'long one', '31d'), /30 days at most/);
+    assert.throws(() => call('createSilence').run(GRAFANA, 'alertname', 'x', '2h'), /alertname is not a matcher/);
+    assert.throws(() => call('expireSilence').run(GRAFANA, 's-404'), /Grafana has no silence s-404/);
+    assert.throws(() => call('createAnnotation').run(GRAFANA, 'x', '', '', 'Requests', '', ''), /a panel is on a dashboard/);
+  } finally {
+    globalThis.orknux.http.request = front;
+  }
+
+  const listed = fake.asked.find((one) => one.url.includes('/v2/alerts'));
+  assert.equal(listed.url, 'https://tools.example.com/grafana/api/alertmanager/grafana/api/v2/alerts?active=true&silenced=false&inhibited=false' +
+    `&filter=${encodeURIComponent('severity="critical"')}&filter=${encodeURIComponent('alertname=~"High.*"')}`);
+  assert.deepEqual(alerts.alerts.map((one) => one.name), ['DiskFull', 'HighLatency'], 'newest first');
+  const latency = alerts.alerts[1];
+  assert.deepEqual([latency.severity, latency.dashboardUid, latency.panelId, latency.value, latency.runbook], ['critical', 'api-uid', 2, "[ var='A' value=2.7 ]", 'https://runbooks.example.com/latency']);
+  assert.equal(latency.labels.__alert_rule_uid__, undefined, "Grafana's own bookkeeping is left out");
+  assert.equal(alerts.alerts[0].link, 'https://tools.example.com/grafana/alerting/grafana/r-2/view', 'a path is made a link');
+
+  assert.deepEqual(firing.rules.map((one) => [one.name, one.firing, one.for]), [['HighLatency', 1, 300]]);
+  assert.deepEqual(erring.rules.map((one) => [one.name, one.lastError]), [['Broken', 'datasource not found']]);
+  assert.deepEqual(silences.silences.map((one) => [one.id, one.matchers]), [['s-1', ['alertname="DiskFull"']]]);
+
+  const made = JSON.parse(fake.asked.find((one) => one.method === 'POST' && one.url.endsWith('/v2/silences')).body);
+  assert.deepEqual(made.matchers, [
+    { name: 'alertname', value: 'HighLatency', isRegex: false, isEqual: true },
+    { name: 'instance', value: 'web-1', isRegex: false, isEqual: true },
+  ]);
+  assert.equal(Date.parse(made.endsAt) - Date.parse(made.startsAt), 90 * 60_000);
+  assert.deepEqual([made.createdBy, made.comment], ['Orknux', 'Ada: rolling back 1.4']);
+  assert.equal(silence.id, 's-2');
+  assert.deepEqual(lifted, { id: 's-1', expired: true });
+
+  const annotation = JSON.parse(fake.asked.find((one) => one.method === 'POST' && one.url.endsWith('/api/annotations')).body);
+  assert.deepEqual([annotation.dashboardUID, annotation.panelId, annotation.tags, annotation.text], ['api-uid', 2, ['deploy', 'api'], 'Rolled back to 1.3']);
+  assert.equal(mark.on, 'the panel Requests of API');
+  assert.match(fake.asked.find((one) => one.method === 'GET' && one.url.includes('/api/annotations')).url, /&tags=deploy&type=annotation$/);
+  assert.deepEqual(marks.annotations.map((one) => [one.id, one.text, one.timeEnd, one.by]), [[41, 'Deployed 1.3', null, 'ci']]);
+});
+
+test('grafana draws a panel into the session, and says when Grafana has no renderer', async () => {
+  const { call } = await grafanaPlugin();
+  const front = { request: globalThis.orknux.http.request, download: globalThis.orknux.http.download, session: globalThis.orknux.session };
+  const fake = grafanaAnswering();
+  const fetched = [];
+  const kept = [];
+  let picture;
+  try {
+    globalThis.orknux.http.request = fake.request;
+    globalThis.orknux.http.download = (where, headers) => (fetched.push({ where, headers }), { status: 200, base64: 'iVBORw0KGgoAAAA=', size: 11, contentType: 'image/png' });
+    globalThis.orknux.session = { store: { put: (key, value, kind) => (kept.push({ key, value, kind }), {}), get: () => null } };
+    picture = call('renderPanel').run(GRAFANA, 'api-uid', 'Requests', 'now-6h', 'now', {}, 800, 400);
+
+    /* Without a renderer Grafana answers 200 with a picture of a notice; its settings are what say so. */
+    globalThis.orknux.http.request = grafanaAnswering({ renderer: false }).request;
+    const before = fetched.length;
+    assert.throws(() => call('renderPanel').run(GRAFANA, 'api-uid', 'Requests', '', '', {}, 800, 400), /this Grafana has no image renderer/);
+    assert.equal(fetched.length, before, 'nothing is fetched to be drawn');
+
+    globalThis.orknux.http.request = fake.request;
+    const refusal = Buffer.from('{"message":"Rendering failed: no image renderer available/installed"}').toString('base64');
+    globalThis.orknux.http.download = () => ({ status: 500, base64: refusal, size: 60 });
+    assert.throws(() => call('renderPanel').run(GRAFANA, 'api-uid', 'Requests', '', '', {}, 800, 400), /drawing needs the Grafana Image Renderer plugin, or a remote renderer service/);
+  } finally {
+    globalThis.orknux.http.request = front.request;
+    globalThis.orknux.http.download = front.download;
+    globalThis.orknux.session = front.session;
+  }
+
+  assert.match(fetched[0].where, /^https:\/\/tools\.example\.com\/grafana\/render\/d-solo\/api-uid\/_\?panelId=2&from=\d+&to=\d+&width=800&height=400&tz=UTC&theme=light&var-ds=prom-uid&var-job=api&var-instance=%24__all$/);
+  assert.equal(fetched[0].headers.Authorization, 'Bearer glsa_abc');
+  assert.match(picture.contentKey, /^picture\.grafana\.[0-9a-z]+\.png$/);
+  assert.deepEqual(kept.map((one) => [one.key, one.value, one.kind]), [[picture.contentKey, 'iVBORw0KGgoAAAA=', { contentType: 'image/png', binary: true }]]);
+  assert.equal(picture.base64, undefined, 'kept, so not handed over twice');
+});
+
+test("grafana's webhook takes a Grafana's signature or its bearer token, and reads what it sent", async () => {
+  const secret = 'shared with the contact point';
+  const { call } = await grafanaPlugin({ webhookSecret: secret });
+  const verify = call('verify');
+  const body = JSON.stringify({ status: 'firing', alerts: [] });
+  const signed = createHmac('sha256', secret).update(body, 'utf8').digest('hex');
+
+  assert.equal(verify.run({ 'X-Grafana-Alerting-Signature': signed }, body), true);
+  assert.equal(verify.run({ 'x-grafana-alerting-signature': signed }, body.replace('firing', 'resolved')), false);
+  assert.equal(verify.run({ 'x-grafana-alerting-signature': createHmac('sha256', 'not it').update(body).digest('hex') }, body), false);
+  assert.equal(verify.run({ Authorization: `Bearer ${secret}` }, body), true);
+  assert.equal(verify.run({ Authorization: 'Bearer something else' }, body), false);
+  assert.equal(verify.run({ Authorization: secret }, body), false, 'only as a bearer token');
+  assert.equal(verify.run({}, body), false);
+  /* No secret set is no delivery vouched for. */
+  assert.equal((await grafanaPlugin()).call('verify').run({ Authorization: 'Bearer ' }, body), false);
+
+  const described = call('describeNotification').run({
+    receiver: 'orknux', status: 'firing', title: '[FIRING:1] HighLatency', message: 'p99 over 2s',
+    externalURL: 'https://tools.example.com/grafana/',
+    groupLabels: { alertname: 'HighLatency' }, commonLabels: { alertname: 'HighLatency', severity: 'critical' }, commonAnnotations: { summary: 'p99 over 2s' },
+    alerts: [{
+      status: 'firing', labels: { alertname: 'HighLatency', severity: 'critical' },
+      annotations: { summary: 'p99 over 2s', __dashboardUid__: 'api-uid', __panelId__: '2' },
+      startsAt: '2026-12-16T09:00:00Z', endsAt: '0001-01-01T00:00:00Z', fingerprint: 'abc',
+      dashboardURL: 'https://tools.example.com/grafana/d/api-uid', panelURL: 'https://tools.example.com/grafana/d/api-uid?viewPanel=2',
+      values: { A: 2.7 }, valueString: "[ var='A' value=2.7 ]",
+    }],
+  });
+  assert.deepEqual([described.status, described.firing, described.resolved, described.commonLabels.severity], ['firing', 1, 0, 'critical']);
+  const [alert] = described.alerts;
+  assert.deepEqual([alert.name, alert.state, alert.endsAt, alert.dashboardUid, alert.panelId, alert.value], ['HighLatency', 'firing', null, 'api-uid', 2, "[ var='A' value=2.7 ]"]);
+  assert.deepEqual(alert.values, { A: 2.7 });
 });
