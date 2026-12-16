@@ -6342,6 +6342,71 @@ test('the teams plugin verifies a real signature, and refuses a wrong one', asyn
   assert.equal(configured().run({ authorization: `Bearer ${signed}` }, body), false);
 });
 
+test('the teams plugin makes an app package Teams can read, and says what is wrong with a form', async () => {
+  const url = new URL(`../../plugins/teams/teams.js`, import.meta.url);
+  const { default: Teams } = await import(url.href);
+  const page = Object.create(Teams.prototype).pages().find((one) => one.name === 'teamsPackage');
+  assert.equal(page.perspective, 'Admin');
+  assert.match(page.render({ workspaceId: null, perspective: 'Admin', page: 'teamsPackage', settings: {} }), /<form id="form"/);
+
+  const form = {
+    botId: '2C1A2B3C-1111-2222-3333-444455556666',
+    shortName: 'Orknux',
+    shortDescription: 'Your agents, in Teams.',
+    developerName: 'Example',
+    websiteUrl: 'https://example.com',
+    privacyUrl: 'https://example.com/privacy',
+    termsUrl: 'https://example.com/terms',
+    scopes: ['personal', 'team'],
+  };
+  const made = page.handle({ action: 'package', data: form }, {});
+  assert.equal(made.problems, undefined);
+  assert.equal(made.file.filename, 'orknux-teams-1.0.0.zip');
+
+  /* Read the zip back as Teams would: every entry at the top, stored, with a CRC that matches. */
+  const bytes = Buffer.from(made.file.base64, 'base64');
+  const entries = {};
+  let at = 0;
+  while (bytes.readUInt32LE(at) === 0x04034b50) {
+    const method = bytes.readUInt16LE(at + 8);
+    const size = bytes.readUInt32LE(at + 18);
+    const nameLength = bytes.readUInt16LE(at + 26);
+    const name = bytes.subarray(at + 30, at + 30 + nameLength).toString('utf8');
+    const data = bytes.subarray(at + 30 + nameLength, at + 30 + nameLength + size);
+    entries[name] = method === 0 ? data : inflateRawSync(data);
+    at += 30 + nameLength + size;
+  }
+  assert.deepEqual(Object.keys(entries), ['manifest.json', 'color.png', 'outline.png']);
+  const manifest = JSON.parse(entries['manifest.json'].toString('utf8'));
+  assert.equal(manifest.manifestVersion, '1.17');
+  assert.equal(manifest.id, '2c1a2b3c-1111-2222-3333-444455556666');
+  assert.deepEqual(manifest.bots, [{ botId: manifest.id, scopes: ['personal', 'team'], supportsFiles: false, isNotificationOnly: false }]);
+  assert.equal(manifest.name.full, 'Orknux', 'the full name falls back to the name');
+  assert.equal(entries['color.png'].readUInt32BE(16), 192);
+  assert.equal(entries['outline.png'].readUInt32BE(16), 32);
+  /* The central directory is there, and says three entries. */
+  const end = bytes.lastIndexOf(Buffer.from([0x50, 0x4b, 0x05, 0x06]));
+  assert.equal(bytes.readUInt16LE(end + 10), 3);
+
+  assert.equal(manifest.copilotAgents, undefined, 'a Teams bot declares no agent');
+
+  /* The agent package: the same bot, declared as a custom engine agent, on a manifest new enough to hold one. */
+  const agent = page.handle({ action: 'package', data: { ...form, kind: 'agent', scopes: ['team'] } }, {});
+  assert.equal(agent.file.filename, 'orknux-agent-1.0.0.zip');
+  const declared = JSON.parse(agent.manifest);
+  assert.equal(declared.manifestVersion, '1.22');
+  assert.deepEqual(declared.copilotAgents, { customEngineAgents: [{ type: 'bot', id: manifest.id }] });
+  assert.deepEqual(declared.bots[0].scopes, ['copilot', 'personal', 'team'], 'an agent always takes direct messages, and Copilot');
+  assert.ok(page.handle({ action: 'package', data: { ...form, kind: 'other' } }, {}).problems.some((one) => one.includes('Teams bot or an agent')));
+
+  /* A form with an id that is no GUID, a http address and a wrong-sized icon is refused, in words, all at once. */
+  const wrong = page.handle({ action: 'package', data: { ...form, botId: 'abc', websiteUrl: 'http://example.com' } }, {});
+  assert.ok(wrong.problems.some((one) => one.includes('GUID')));
+  assert.ok(wrong.problems.some((one) => one.includes('website is an https:// address')));
+  const icon = page.handle({ action: 'package', data: { ...form, colorIcon: entries['outline.png'].toString('base64') } }, {});
+  assert.deepEqual(icon.problems, ['The colour icon is 32 x 32 pixels; Teams takes 192 x 192.']);
+});
+
 test('the sweeps below are sweeping something', () => {
   /*
    * A directory read that finds nothing passes every test that iterates it.
