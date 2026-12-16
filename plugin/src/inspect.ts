@@ -4,13 +4,22 @@ import { pathToFileURL } from 'node:url';
 
 import { OrknuxPlugin } from './contract.js';
 import { hostCrypto } from './hosted.js';
-import { DECORATOR_TARGETS, MAX_DECORATORS, MAX_SOURCE_BYTES, MAX_TEMPLATES, MOST_TEMPLATE_CHARS } from './limits.js';
+import {
+  DECORATOR_TARGETS,
+  MAX_DECORATORS,
+  MAX_PAGES,
+  MAX_SOURCE_BYTES,
+  MAX_TEMPLATES,
+  MOST_TEMPLATE_CHARS,
+  PAGE_PERSPECTIVES,
+} from './limits.js';
 import type {
   DeclaredAction,
   DeclaredActionParam,
   DeclaredConnectionType,
   DeclaredDecorator,
   DeclaredTemplate,
+  DeclaredPage,
   DeclaredFunction,
   DeclaredObject,
   DeclaredParam,
@@ -62,6 +71,7 @@ export interface Inspection extends Declaration {
   actions: DeclaredAction[];
   decorators: DeclaredDecorator[];
   templates: DeclaredTemplate[];
+  pages: DeclaredPage[];
   connectionTypes: DeclaredConnectionType[];
   file: string;
   bytes: number;
@@ -291,6 +301,22 @@ export async function inspect(file: string): Promise<Inspection> {
   const templates = brought.map((one) => readTemplate(one as Record<string, unknown>));
 
   /*
+   * The pages, read as the loader reads them: the count, a name, a title, a
+   * perspective the interface has and a `render` are refused at the read, in
+   * the loader's words; the name's shape, its uniqueness and the lengths are
+   * validation's. What crosses is whether there is a `handle`, never the
+   * functions. A plugin with no `pages` member brings none.
+   */
+  const shown = typeof held['pages'] === 'function' ? answer('pages') : [];
+  if (!Array.isArray(shown)) {
+    throw new NotAPluginError('pages() did not answer with an array');
+  }
+  if (shown.length > MAX_PAGES) {
+    throw new NotAPluginError(`pages() declared more than ${MAX_PAGES} pages`);
+  }
+  const pages = shown.map((one) => readPage(one as Record<string, unknown>));
+
+  /*
    * The kinds of host it talks to. Asked only of a plugin that has the method,
    * as the loader asks: the sandbox's class carries no default, so a plugin
    * written before these existed is read as declaring none.
@@ -316,6 +342,7 @@ export async function inspect(file: string): Promise<Inspection> {
     actions,
     decorators,
     templates,
+    pages,
     connectionTypes,
     file,
     bytes: source.byteLength,
@@ -547,6 +574,33 @@ function readTemplate(declared: Record<string, unknown>): DeclaredTemplate {
     refuse(`the template ${name} is ${envelope.length} characters, and a template is at most ${MOST_TEMPLATE_CHARS}`);
   }
   return { name, description: text(declared, 'description') ?? null, envelope };
+}
+
+function readPage(declared: Record<string, unknown>): DeclaredPage {
+  const name = text(declared, 'name') ?? refuse('a page has no name');
+  const title = text(declared, 'title') ?? refuse(`the page ${name} has no title`);
+  const perspective =
+    text(declared, 'perspective') ?? refuse(`the page ${name} does not say which perspective lists it`);
+  if (!(PAGE_PERSPECTIVES as readonly string[]).includes(perspective)) {
+    refuse(
+      `the page ${name} is listed under ${perspective}, which is no part of the interface; ` +
+        `it is one of ${PAGE_PERSPECTIVES.join(', ')}`,
+    );
+  }
+  if (typeof declared['render'] !== 'function') {
+    refuse(`the page ${name} has no render function; it is what the page shows`);
+  }
+  /* As a connection type's check: one that is there and not a function meant something, so it is refused. */
+  if (declared['handle'] !== undefined && typeof declared['handle'] !== 'function') {
+    refuse(`the page ${name} has a handle that is not a function`);
+  }
+  return {
+    name,
+    title,
+    description: text(declared, 'description') ?? null,
+    perspective,
+    handles: typeof declared['handle'] === 'function',
+  };
 }
 
 function readActionParam(

@@ -6,6 +6,7 @@ import type {
   CONNECTION_TYPES,
   DECORATOR_TARGETS,
   MAIL_SECURITIES,
+  PAGE_PERSPECTIVES,
   OrknuxPresetBase,
   PARAMETER_TYPES,
   PERMISSIONS,
@@ -899,6 +900,73 @@ export interface OrknuxTemplateDeclaration {
   envelope: OrknuxTemplateEnvelope | string;
 }
 
+/** Which section of the interface lists a page; see `PAGE_PERSPECTIVES`. */
+export type OrknuxPagePerspective = (typeof PAGE_PERSPECTIVES)[number];
+
+/**
+ * What a page's `render` and `handle` are told about where they are running.
+ *
+ * `settings` is the workspace's answers to the plugin's parameters, as
+ * `this.settings` is, and put here for the reason an action's context carries
+ * it: an arrow function has no `this` of its own. On an `Admin` page there is
+ * no workspace, so `settings` is `{}` and `workspaceId` is `null` - a page
+ * there must not need either.
+ */
+export interface OrknuxPageContext {
+  readonly settings: OrknuxSettings;
+  readonly workspaceId: number | null;
+  readonly perspective: OrknuxPagePerspective;
+  /** The page's name, so one `render` can serve several pages. */
+  readonly page: string;
+}
+
+/** What `orknux.call(action, data)` inside a page hands to its `handle`. */
+export interface OrknuxPageCall {
+  action: string;
+  data: unknown;
+}
+
+/**
+ * A page, as it is written: a screen of the plugin's own, listed in the
+ * sidebar of one section of the interface.
+ *
+ * A seventh surface, and the only one a person opens rather than meets. The
+ * server draws the heading, the card and the frame; the plugin answers what
+ * goes inside. The frame is sandboxed with no origin, no cookies and no
+ * network, so whatever the HTML does, it does to itself - which is what lets
+ * a plugin's markup be shown to somebody signed in at all. The only ways out
+ * are the two the server puts inside the frame: `orknux.call(action, data)`,
+ * answered by `handle` on the server, under the plugin's own grants, and
+ * `orknux.download({ filename, base64, contentType })`.
+ *
+ * A plain object rather than a constructor, like an action: the server judges
+ * the shape when the plugin is loaded.
+ */
+export interface OrknuxPageDeclaration {
+  /** A letter, then letters, digits or underscores; unique among the plugin's pages. Part of the page's address. */
+  name: string;
+  /** The sidebar entry and the page heading. At most 60 characters. */
+  title: string;
+  /** The line under the heading. At most 300 characters. */
+  description?: string;
+  /** Which section lists it. `Admin` is shown to administrators only, and has no workspace. */
+  perspective: OrknuxPagePerspective;
+  /**
+   * The page's body as HTML. Drawn inside the server's standard page card, in a
+   * sandboxed frame: scripts run, but the frame has no origin, no cookies and
+   * no network; the only way out is `orknux.call(action, data)` (answered by
+   * `handle`) and `orknux.download({filename, base64, contentType})`, both
+   * provided by the server inside the frame. At most `MAX_PAGE_HTML_CHARS`.
+   */
+  render: (this: OrknuxRunContext | void, context: OrknuxPageContext) => string | Promise<string>;
+  /** Answers `orknux.call(action, data)` from the page; JSON in, JSON out. Optional. */
+  handle?: (
+    this: OrknuxRunContext | void,
+    call: OrknuxPageCall,
+    context: OrknuxPageContext,
+  ) => unknown | Promise<unknown>;
+}
+
 /** What a plugin answers when the server asks it what it is. */
 export interface OrknuxPluginInstance {
   /** What this plugin calls itself, and the prefix on everything it declares. */
@@ -958,6 +1026,9 @@ export interface OrknuxPluginInstance {
 
   /** The workflow templates it brings, offered under Use template. */
   templates(): OrknuxTemplateDeclaration[];
+
+  /** The pages it brings, each listed in the sidebar of one section of the interface. */
+  pages(): OrknuxPageDeclaration[];
 
   /** What the workspace answered its parameters with, for the length of a call. */
   readonly settings: OrknuxSettings;

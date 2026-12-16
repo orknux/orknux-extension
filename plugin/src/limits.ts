@@ -279,6 +279,44 @@ export const MAX_TEMPLATE_NAME_CHARS = 120;
  */
 export const MAX_TEMPLATE_DESCRIPTION_CHARS = 1000;
 
+/**
+ * Pages a plugin may bring. Each is an entry in a section's sidebar, so a
+ * plugin with more than this is crowding somebody's navigation rather than
+ * adding to it. `MAX_PAGES` in `PluginRunner`.
+ */
+export const MAX_PAGES = 10;
+
+/**
+ * The sections of the interface a page may be listed under, spelled as the
+ * interface names them. `Admin` is the one with no workspace: a page there is
+ * shown to administrators only and is handed no settings, because there is no
+ * workspace whose answers it could be given. `PAGE_PERSPECTIVES` in
+ * `PluginRunner`.
+ */
+export const PAGE_PERSPECTIVES = ['AI', 'Chat', 'Design', 'Explore', 'Flow', 'Workspace', 'Admin'] as const;
+
+/** A page's title at most, in characters: it is a sidebar entry before it is a heading. `MAX_PAGE_TITLE_CHARS` in `PluginRunner`. */
+export const MAX_PAGE_TITLE_CHARS = 60;
+
+/** A page's description at most, in characters: the one line under its heading. `MAX_PAGE_DESCRIPTION_CHARS` in `PluginRunner`. */
+export const MAX_PAGE_DESCRIPTION_CHARS = 300;
+
+/**
+ * What a page's `render` may answer at most, in characters of HTML. Nothing
+ * here can check it - nothing is rendered until somebody opens the page - but
+ * it is named so a plugin drawing a long table can see the ceiling before it
+ * meets it. `MAX_PAGE_HTML_CHARS` in `PluginRunner`.
+ */
+export const MAX_PAGE_HTML_CHARS = 500_000;
+
+/**
+ * What a page may be called: a letter, then letters, digits or underscores.
+ * Narrower than [IDENTIFIER] because the name is part of the page's address,
+ * where a `$` is something a person would have to escape to type. The page
+ * name rule in `PluginRunner`.
+ */
+export const PAGE_NAME = /^[A-Za-z][A-Za-z0-9_]{0,63}$/;
+
 /** What a type is underneath: one of the three a workspace variable can hold. `BASES` in `PluginDeclarations`. */
 export const TYPE_BASES = ['string', 'number', 'boolean'] as const;
 

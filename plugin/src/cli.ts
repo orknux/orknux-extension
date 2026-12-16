@@ -260,6 +260,23 @@ async function report(file: string): Promise<number> {
     }
   }
 
+  /*
+   * The seventh surface: screens of its own. Shown under the section that
+   * lists each, because that is where somebody will look for it - and whether
+   * it answers calls, because a page without a `handle` can draw but never
+   * ask the server anything.
+   */
+  if (inspected.pages.length > 0) {
+    process.stdout.write('\n  It brings these pages:\n');
+    for (const page of inspected.pages) {
+      const answers = page.handles === true ? '  (answers orknux.call)' : '';
+      process.stdout.write(`    ${page.perspective} · ${page.title} — ${page.name}${answers}\n`);
+      if (page.description !== null && page.description !== undefined) {
+        process.stdout.write(`        ${page.description}\n`);
+      }
+    }
+  }
+
   if (inspected.objects.length > 0) {
     process.stdout.write('\n  It exports these shapes:\n');
     for (const shape of inspected.objects) {

@@ -405,6 +405,39 @@ templates() {
   plugin's is called "Name (Plugin)" instead. Loading the plugin again replaces
   its templates whole, and removing it removes them.
 
+## Pages, for a screen of the plugin's own
+
+`pages()` brings screens. Each is an entry in the sidebar of one section of the
+interface - `AI`, `Chat`, `Design`, `Explore`, `Flow`, `Workspace` or `Admin` -
+and opening it shows the server's own heading and card with the HTML the
+page's `render` answered inside.
+
+```js
+pages() {
+  return [{
+    name: 'teamsPackage',
+    title: 'Teams',
+    description: 'The app package to upload to Teams.',
+    perspective: 'Admin',
+    render: () => `<button onclick="orknux.call('package', {}).then(orknux.download)">Download</button>`,
+    handle: async (call, context) => ({ filename: 'teams.zip', base64: '…', contentType: 'application/zip' }),
+  }];
+}
+```
+
+- The HTML is drawn in a sandboxed frame: scripts run, but the frame has no
+  origin, no cookies and no network. The only ways out are the two the server
+  puts inside it: `orknux.call(action, data)`, answered by the page's `handle`
+  with JSON, and `orknux.download({ filename, base64, contentType })`.
+- `render(context)` and `handle(call, context)` run on the server like any
+  other call, under the plugin's own grants, and are handed `{ settings,
+  workspaceId, perspective, page }`. An `Admin` page is shown to administrators
+  only and has no workspace: `settings` is `{}` and `workspaceId` is `null`.
+- At most `MAX_PAGES` (10). A name is a letter, then up to 63 letters, digits
+  or underscores, unique among the plugin's pages; a title is at most 60
+  characters and a description at most 300. `render` may answer at most
+  `MAX_PAGE_HTML_CHARS` (500000) characters.
+
 ## Permissions
 
 The sandbox hands out very little JavaScript, on purpose, and a bundle written

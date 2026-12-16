@@ -258,3 +258,34 @@ test('the report names the templates a plugin brings, with the size of each', ()
   assert.match(report, /Answer a mention {2}\(35 characters\)/);
   assert.match(report, /A mention, answered in the thread\./);
 });
+
+test('the report names the pages a plugin brings, under the section that lists each', () => {
+  const where = mkdtempSync(join(tmpdir(), 'pages-'));
+  const file = join(where, 'paging.js');
+  writeFileSync(
+    file,
+    `export default class Paging extends OrknuxPlugin {
+       id() { return 'paging'; }
+       apiVersion() { return 1; }
+       pages() {
+         return [
+           {
+             name: 'teamsPackage',
+             title: 'Teams',
+             description: 'The app package to upload to Teams.',
+             perspective: 'Admin',
+             render: () => '<p>package</p>',
+             handle: (call) => call.data,
+           },
+           { name: 'channels', title: 'Channels', perspective: 'Workspace', render: () => '<ul></ul>' },
+         ];
+       }
+     }`,
+  );
+  const report = checked(file);
+
+  assert.match(report, /It brings these pages:/);
+  assert.match(report, /Admin · Teams — teamsPackage {2}\(answers orknux\.call\)/);
+  assert.match(report, /The app package to upload to Teams\./);
+  assert.match(report, /Workspace · Channels — channels\n/);
+});

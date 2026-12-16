@@ -177,4 +177,17 @@ export default class Declaring extends OrknuxPlugin {
       { name: 'Plain', envelope: '{"formatVersion":1,"components":[]}' },
     ];
   }
+  pages() {
+    return [
+      {
+        name: 'described',
+        title: 'Described',
+        description: 'A page with its description filled in, and a handle.',
+        perspective: 'Admin',
+        render: () => '<p>described</p>',
+        handle: (call) => call.data,
+      },
+      { name: 'plain', title: 'Plain', perspective: 'Workspace', render: () => '<p>plain</p>' },
+    ];
+  }
 }

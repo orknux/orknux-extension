@@ -24,6 +24,7 @@ import type {
   OrknuxTypeInstance,
   OrknuxSkillInstance,
   OrknuxTemplateDeclaration,
+  OrknuxPageDeclaration,
   OrknuxToolDeclaration,
   OrknuxToolInstance,
   OrknuxValueType,
@@ -188,6 +189,14 @@ export interface OrknuxPluginSpec {
   templates?: readonly OrknuxTemplateDeclaration[];
 
   /**
+   * The pages it brings: each a title in the sidebar of one section, and the
+   * HTML its `render` answers, drawn in a sandboxed frame that can reach back
+   * only through its `handle`. Leave it out for a plugin with no screen of its
+   * own.
+   */
+  pages?: readonly OrknuxPageDeclaration[];
+
+  /**
    * The kinds of host it talks to, so a workspace can hold several of each by
    * name. A `connection` parameter naming one by its bare name receives the
    * connection's address and credential with the handle. Leave it out for a
@@ -234,6 +243,7 @@ export function definePlugin(spec: OrknuxPluginSpec): OrknuxPluginConstructor {
   const offeredToWorkflows = spec.actions === undefined ? [] : [...spec.actions];
   const drawn = spec.decorators === undefined ? [] : [...spec.decorators];
   const brought = spec.templates === undefined ? [] : [...spec.templates];
+  const shown = spec.pages === undefined ? [] : [...spec.pages];
   const hosts = spec.connectionTypes === undefined ? [] : [...spec.connectionTypes];
 
   /*
@@ -330,6 +340,26 @@ export function definePlugin(spec: OrknuxPluginSpec): OrknuxPluginConstructor {
     templated.add(name.toLowerCase());
   }
 
+  /*
+   * A page is a plain object with code in it, so it is held to an action's two
+   * checks and one more: a page with no `render` shows nothing, one named twice
+   * is refused by the load as a whole, and a `handle` that is there but not a
+   * function would leave every `orknux.call` from the page unanswered.
+   */
+  const paged = new Set<string>();
+  for (const page of shown) {
+    if (typeof page.render !== 'function') {
+      throw new Error(`the page ${String(page.name)} has no render function; it is what the page shows`);
+    }
+    if (page.handle !== undefined && typeof page.handle !== 'function') {
+      throw new Error(`the page ${String(page.name)} has a handle that is not a function`);
+    }
+    if (paged.has(page.name)) {
+      throw new Error(`it declares the page ${page.name} more than once`);
+    }
+    paged.add(page.name);
+  }
+
   return class extends OrknuxPlugin {
     override id(): string {
       return id;
@@ -386,6 +416,10 @@ export function definePlugin(spec: OrknuxPluginSpec): OrknuxPluginConstructor {
 
     override templates(): OrknuxTemplateDeclaration[] {
       return brought.slice();
+    }
+
+    override pages(): OrknuxPageDeclaration[] {
+      return shown.slice();
     }
 
     override connectionTypes(): OrknuxConnectionTypeDeclaration[] {

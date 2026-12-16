@@ -6,6 +6,10 @@ import {
   MAX_CONNECTION_GUIDE_CHARS,
   MAX_DECORATORS,
   MAX_OPTIONS,
+  MAX_PAGES,
+  MAX_PAGE_DESCRIPTION_CHARS,
+  MAX_PAGE_TITLE_CHARS,
+  PAGE_PERSPECTIVES,
   MAX_TEMPLATES,
   MOST_TEMPLATE_CHARS,
   qualifiedName,
@@ -15,6 +19,7 @@ import {
   validateConnectionTypes,
   validateDecorators,
   validateTemplates,
+  validatePages,
   validateFunctions,
   validateParameters,
   validatePermissions,
@@ -750,4 +755,101 @@ test('more templates than the server keeps is refused as a whole', () => {
     'templates() declared more than 10 templates',
   ]);
   assert.deepEqual(validateTemplates(many.slice(0, MAX_TEMPLATES)), []);
+});
+
+/*
+ * The seventh surface. A page is judged by its name, title, description and
+ * perspective, and by its two functions where it carries them - as written -
+ * or by `handles` where it was inspected.
+ */
+const render = () => '<p>hi</p>';
+
+test('a page the server would take has nothing wrong with it', () => {
+  assert.deepEqual(PAGE_PERSPECTIVES, ['AI', 'Chat', 'Design', 'Explore', 'Flow', 'Workspace', 'Admin']);
+  assert.deepEqual(
+    validatePages([
+      {
+        name: 'teamsPackage',
+        title: 'Teams',
+        description: 'The app package to upload to Teams.',
+        perspective: 'Admin',
+        render,
+        handle: () => null,
+      },
+      { name: 'x'.repeat(64), title: 't'.repeat(MAX_PAGE_TITLE_CHARS), perspective: 'AI', render },
+      { name: 'P_2', title: 'P', description: 'd'.repeat(MAX_PAGE_DESCRIPTION_CHARS), perspective: 'Flow', render },
+      /* As inspected: no functions, and whether there was a handle. */
+      { name: 'inspected', title: 'Inspected', description: null, perspective: 'Chat', handles: false },
+    ]),
+    [],
+  );
+  assert.deepEqual(
+    validate({
+      id: 'teams',
+      apiVersion: 1,
+      functions: [],
+      pages: [{ name: 'teamsPackage', title: 'Teams', perspective: 'Admin', render }],
+    }),
+    [],
+  );
+});
+
+test('a page needs a usable name, declared once', () => {
+  const problems = validatePages([
+    { name: '  ', title: 'T', perspective: 'Flow', render },
+    { name: 'two words', title: 'T', perspective: 'Flow', render },
+    { name: '_leading', title: 'T', perspective: 'Flow', render },
+    { name: '$dollar', title: 'T', perspective: 'Flow', render },
+    { name: 'x'.repeat(65), title: 'T', perspective: 'Flow', render },
+    { name: 'named', title: 'T', perspective: 'Flow', render },
+    { name: 'named', title: 'T', perspective: 'Flow', render },
+  ]);
+  const rule = 'one is a letter, then up to 63 letters, digits or underscores';
+  assert.deepEqual(problems.map((one) => one.message), [
+    'a page has no name',
+    `"two words" is not a usable page name; ${rule}`,
+    `"_leading" is not a usable page name; ${rule}`,
+    `"$dollar" is not a usable page name; ${rule}`,
+    `"${'x'.repeat(65)}" is not a usable page name; ${rule}`,
+    'it declares the page named more than once',
+  ]);
+  assert.ok(problems.every((one) => one.part === 'pages'));
+});
+
+test('a page has a title and a description within their limits, under a perspective the server has', () => {
+  const problems = validatePages([
+    { name: 'untitled', title: '  ', perspective: 'Flow', render },
+    { name: 'long', title: 't'.repeat(MAX_PAGE_TITLE_CHARS + 1), perspective: 'Flow', render },
+    { name: 'wordy', title: 'W', description: 'd'.repeat(MAX_PAGE_DESCRIPTION_CHARS + 1), perspective: 'Flow', render },
+    { name: 'nowhere', title: 'N', render },
+    { name: 'lower', title: 'L', perspective: 'admin', render },
+  ]);
+  assert.deepEqual(problems.map((one) => one.message), [
+    'the page untitled has no title',
+    'the page long has a title of 61 characters, and a title is at most 60',
+    'the page wordy has a description of 301 characters, and a description is at most 300',
+    'the page nowhere does not say which perspective lists it',
+    'the page lower is listed under admin, which is no part of the interface; ' +
+      'it is one of AI, Chat, Design, Explore, Flow, Workspace, Admin',
+  ]);
+});
+
+test('a page renders with a function, and handles with one or not at all', () => {
+  const problems = validatePages([
+    { name: 'blank', title: 'B', perspective: 'Flow' },
+    { name: 'written', title: 'W', perspective: 'Flow', render: '<p>hi</p>' },
+    { name: 'odd', title: 'O', perspective: 'Flow', render, handle: 'answer' },
+  ]);
+  assert.deepEqual(problems.map((one) => one.message), [
+    'the page blank has no render function; it is what the page shows',
+    'the page written has no render function; it is what the page shows',
+    'the page odd has a handle that is not a function',
+  ]);
+});
+
+test('more pages than the server keeps is refused as a whole', () => {
+  const many = Array.from({ length: MAX_PAGES + 1 }, (_, at) => ({ name: `p${at}`, title: 'P', perspective: 'Flow', render }));
+  assert.equal(MAX_PAGES, 10);
+  assert.deepEqual(validatePages(many).map((one) => one.message), ['pages() declared more than 10 pages']);
+  assert.deepEqual(validatePages(many.slice(0, MAX_PAGES)), []);
 });

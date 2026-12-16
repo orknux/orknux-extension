@@ -120,6 +120,18 @@ test('every optional field a plugin may declare survives being inspected', async
     { name: 'Plain', description: null, envelope: '{"formatVersion":1,"components":[]}' },
   ]);
 
+  /* Pages: a title and a perspective each, and whether there is a handle - neither function crosses. */
+  assert.deepEqual(seen.pages, [
+    {
+      name: 'described',
+      title: 'Described',
+      description: 'A page with its description filled in, and a handle.',
+      perspective: 'Admin',
+      handles: true,
+    },
+    { name: 'plain', title: 'Plain', description: null, perspective: 'Workspace', handles: false },
+  ]);
+
   /* A kind of host, and a parameter naming it by its bare name. */
   assert.deepEqual(seen.connectionTypes, [
     {
@@ -312,5 +324,73 @@ test('templates() is refused at the read in the loader\'s words', async () => {
   await templateRefusedWith(
     `return [{ name: 'Huge', envelope: 'x'.repeat(200001) }];`,
     'the template Huge is 200001 characters, and a template is at most 200000',
+  );
+});
+
+/*
+ * A page is judged at the read too - the count, a name, a title, a perspective
+ * the interface has and a render - in the loader's sentence.
+ */
+async function paging(body) {
+  const directory = await mkdtemp(join(tmpdir(), 'orknux-paging-'));
+  const file = join(directory, 'plugin.js');
+  await writeFile(
+    file,
+    `export default class Paging extends OrknuxPlugin {
+       id() { return 'paging'; }
+       apiVersion() { return 1; }
+       pages() { ${body} }
+     }`,
+  );
+  return file;
+}
+
+async function pageRefusedWith(body, reason) {
+  await assert.rejects(() => paging(body).then(inspect), (failure) => {
+    assert.ok(failure instanceof NotAPluginError);
+    assert.equal(failure.message, `That file is not a usable plugin: ${reason}`);
+    return true;
+  });
+}
+
+test('a plugin without pages() brings none', async () => {
+  const directory = await mkdtemp(join(tmpdir(), 'orknux-paging-'));
+  const file = join(directory, 'plugin.js');
+  /* Not even through the base class: a plugin written before pages existed is read the same. */
+  await writeFile(
+    file,
+    `const Base = OrknuxPlugin;
+     class Bare extends Base { id() { return 'bare'; } apiVersion() { return 1; } }
+     Object.defineProperty(Bare.prototype, 'pages', { value: undefined });
+     export default Bare;`,
+  );
+  assert.deepEqual((await inspect(file)).pages, []);
+});
+
+test('pages() is refused at the read in the loader\'s words', async () => {
+  const render = "render: () => '<p>hi</p>'";
+  await pageRefusedWith('return {};', 'pages() did not answer with an array');
+  await pageRefusedWith(
+    `return Array.from({ length: 11 }, (_, at) => ({ name: 'p' + at, title: 'P', perspective: 'Flow', ${render} }));`,
+    'pages() declared more than 10 pages',
+  );
+  await pageRefusedWith(`return [{ title: 'T', perspective: 'Flow', ${render} }];`, 'a page has no name');
+  await pageRefusedWith(`return [{ name: 'named', perspective: 'Flow', ${render} }];`, 'the page named has no title');
+  await pageRefusedWith(
+    `return [{ name: 'named', title: 'T', ${render} }];`,
+    'the page named does not say which perspective lists it',
+  );
+  await pageRefusedWith(
+    `return [{ name: 'named', title: 'T', perspective: 'admin', ${render} }];`,
+    'the page named is listed under admin, which is no part of the interface; ' +
+      'it is one of AI, Chat, Design, Explore, Flow, Workspace, Admin',
+  );
+  await pageRefusedWith(
+    `return [{ name: 'named', title: 'T', perspective: 'Flow' }];`,
+    'the page named has no render function; it is what the page shows',
+  );
+  await pageRefusedWith(
+    `return [{ name: 'named', title: 'T', perspective: 'Flow', ${render}, handle: 'answer' }];`,
+    'the page named has a handle that is not a function',
   );
 });

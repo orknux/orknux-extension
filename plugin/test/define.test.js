@@ -278,6 +278,7 @@ test('and a plugin that declares neither still answers with empty lists', () => 
   assert.deepEqual(made.actions(), []);
   assert.deepEqual(made.decorators(), []);
   assert.deepEqual(made.templates(), []);
+  assert.deepEqual(made.pages(), []);
 });
 
 test('definePlugin carries the kinds of host a plugin declares', () => {
@@ -368,5 +369,44 @@ test('definePlugin carries templates, and refuses one with no envelope', () => {
   assert.throws(
     () => definePlugin({ id: 'slack', templates: [answering, { ...asText, name: 'ANSWER A MENTION' }] }),
     /it declares the template ANSWER A MENTION more than once/,
+  );
+});
+
+/* The seventh surface: a plain object with a render, refused where it is written when it shows nothing. */
+test('definePlugin carries pages, and refuses one with nothing to render', async () => {
+  const packaged = {
+    name: 'teamsPackage',
+    title: 'Teams',
+    description: 'The app package to upload to Teams.',
+    perspective: 'Admin',
+    render: (context) => `<h2>${context.page}</h2>`,
+    handle: async (call, context) => ({ action: call.action, workspace: context.workspaceId }),
+  };
+  const listed = { name: 'channels', title: 'Channels', perspective: 'Workspace', render: () => '<ul></ul>' };
+  const made = new (definePlugin({ id: 'teams', pages: [packaged, listed] }))();
+  assert.deepEqual(made.pages().map((one) => one.perspective), ['Admin', 'Workspace']);
+  /* A copy each time, so a caller cannot change what the plugin brings. */
+  made.pages().pop();
+  assert.equal(made.pages().length, 2);
+
+  /* What the server hands each: a context, and for handle the call the frame made. */
+  const context = { settings: {}, workspaceId: null, perspective: 'Admin', page: 'teamsPackage' };
+  assert.equal(made.pages()[0].render(context), '<h2>teamsPackage</h2>');
+  assert.deepEqual(await made.pages()[0].handle({ action: 'download', data: null }, context), {
+    action: 'download',
+    workspace: null,
+  });
+
+  assert.throws(
+    () => definePlugin({ id: 'teams', pages: [{ name: 'blank', title: 'Blank', perspective: 'Flow' }] }),
+    /the page blank has no render function; it is what the page shows/,
+  );
+  assert.throws(
+    () => definePlugin({ id: 'teams', pages: [{ ...listed, handle: 'answer' }] }),
+    /the page channels has a handle that is not a function/,
+  );
+  assert.throws(
+    () => definePlugin({ id: 'teams', pages: [listed, listed] }),
+    /it declares the page channels more than once/,
   );
 });

@@ -16,6 +16,11 @@ import {
   MAX_TEMPLATES,
   MAX_TEMPLATE_NAME_CHARS,
   MOST_TEMPLATE_CHARS,
+  MAX_PAGES,
+  MAX_PAGE_DESCRIPTION_CHARS,
+  MAX_PAGE_TITLE_CHARS,
+  PAGE_NAME,
+  PAGE_PERSPECTIVES,
   MAIL_SECURITIES,
   PRESET_CREDENTIALS,
   PRESET_FIELDS,
@@ -150,6 +155,8 @@ export interface Declaration {
   decorators?: DeclaredDecorator[];
   /** The workflow templates it brings; optional for the same reason. */
   templates?: DeclaredTemplate[];
+  /** The pages it brings; optional for the same reason. */
+  pages?: DeclaredPage[];
   /** The kinds of host it talks to; optional for the same reason. */
   connectionTypes?: DeclaredConnectionType[];
 }
@@ -262,6 +269,29 @@ export interface DeclaredTemplate {
   envelope: string;
 }
 
+/**
+ * One page, as it reaches the loader.
+ *
+ * Read as a connection type's `check` is: an inspection carries whether there
+ * is a `handle`, since a function does not cross, and never carries `render`,
+ * because a page without one is refused at the read. A declaration handed
+ * over as written carries the two functions themselves, and is judged on them.
+ */
+export interface DeclaredPage {
+  name: string;
+  /** The sidebar entry and the page heading. */
+  title: string;
+  description?: string | null;
+  /** Which section lists it: one of `PAGE_PERSPECTIVES`. */
+  perspective: string;
+  /** Whether it offered a `handle`, as inspected. Always there on an inspection. */
+  handles?: boolean;
+  /** The `render` itself, where a declaration is handed over as written rather than inspected. */
+  render?: unknown;
+  /** The `handle` itself, likewise. */
+  handle?: unknown;
+}
+
 /** Something that would stop this plugin being accepted. */
 export interface Problem {
   /** Which of the plugin's answers it came from, for grouping in a report. */
@@ -280,6 +310,7 @@ export interface Problem {
     | 'actions'
     | 'decorators'
     | 'templates'
+    | 'pages'
     | 'connectionTypes';
   message: string;
 }
@@ -332,6 +363,7 @@ export function validate(declared: Declaration): Problem[] {
     ...validateActions(declared.actions ?? []),
     ...validateDecorators(declared.decorators ?? []),
     ...validateTemplates(declared.templates ?? []),
+    ...validatePages(declared.pages ?? []),
     ...validateConnectionTypes(declared.connectionTypes ?? []),
   ];
 }
@@ -585,6 +617,83 @@ export function validateTemplates(declared: DeclaredTemplate[]): Problem[] {
     }
     if (read === null || typeof read !== 'object' || Array.isArray(read)) {
       refuse(`the template ${name} cannot be used: its envelope is not a JSON object`);
+    }
+  }
+  return problems;
+}
+
+/**
+ * The pages, held to what the loader holds them to.
+ *
+ * The count, a usable name declared once, a title and a description within
+ * their limits, a perspective the interface has, a `render` that is a function
+ * and a `handle` that is one or is absent. The name is part of the page's
+ * address and what the server finds the page by when it is opened, so one
+ * declared twice would show whichever came first.
+ *
+ * Whether `render` is there is judged on what the declaration carries: one
+ * handed over as written carries the function, and an inspection carries
+ * `handles` instead - having already refused a page without a `render` - so a
+ * declaration with neither is one that never had one.
+ */
+export function validatePages(declared: DeclaredPage[]): Problem[] {
+  const problems: Problem[] = [];
+  const refuse = (message: string): void => {
+    problems.push({ part: 'pages', message });
+  };
+
+  if (declared.length > MAX_PAGES) {
+    refuse(`pages() declared more than ${MAX_PAGES} pages`);
+    return problems;
+  }
+
+  const names = new Set<string>();
+  for (const page of declared) {
+    const name = typeof page?.name === 'string' ? page.name.trim() : '';
+    if (name.length === 0) {
+      refuse('a page has no name');
+      continue;
+    }
+    if (!PAGE_NAME.test(name)) {
+      refuse(`"${name}" is not a usable page name; one is a letter, then up to 63 letters, digits or underscores`);
+      continue;
+    }
+    if (names.has(name)) refuse(`it declares the page ${name} more than once`);
+    names.add(name);
+
+    const title = typeof page.title === 'string' ? page.title.trim() : '';
+    if (title.length === 0) {
+      refuse(`the page ${name} has no title`);
+    } else if (title.length > MAX_PAGE_TITLE_CHARS) {
+      refuse(`the page ${name} has a title of ${title.length} characters, and a title is at most ${MAX_PAGE_TITLE_CHARS}`);
+    }
+
+    const description = page.description;
+    if (description !== undefined && description !== null) {
+      if (typeof description !== 'string') {
+        refuse(`the page ${name} has a description that is not text`);
+      } else if (description.trim().length > MAX_PAGE_DESCRIPTION_CHARS) {
+        refuse(
+          `the page ${name} has a description of ${description.trim().length} characters, ` +
+            `and a description is at most ${MAX_PAGE_DESCRIPTION_CHARS}`,
+        );
+      }
+    }
+
+    const perspective = typeof page.perspective === 'string' ? page.perspective.trim() : '';
+    if (perspective.length === 0) {
+      refuse(`the page ${name} does not say which perspective lists it`);
+    } else if (!(PAGE_PERSPECTIVES as readonly string[]).includes(perspective)) {
+      refuse(
+        `the page ${name} is listed under ${perspective}, which is no part of the interface; ` +
+          `it is one of ${PAGE_PERSPECTIVES.join(', ')}`,
+      );
+    }
+
+    const renders = page.render === undefined ? page.handles !== undefined : typeof page.render === 'function';
+    if (!renders) refuse(`the page ${name} has no render function; it is what the page shows`);
+    if (page.handle !== undefined && typeof page.handle !== 'function') {
+      refuse(`the page ${name} has a handle that is not a function`);
     }
   }
   return problems;

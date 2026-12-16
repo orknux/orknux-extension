@@ -19,6 +19,7 @@ import type {
   OrknuxSkillDeclaration,
   OrknuxSkillInstance,
   OrknuxTemplateDeclaration,
+  OrknuxPageDeclaration,
   OrknuxToolDeclaration,
   OrknuxToolInstance,
   OrknuxTypeDeclaration,
@@ -118,6 +119,10 @@ class OrknuxPluginFallback {
   }
 
   templates(): OrknuxTemplateDeclaration[] {
+    return [];
+  }
+
+  pages(): OrknuxPageDeclaration[] {
     return [];
   }
 }
@@ -715,6 +720,24 @@ declare abstract class OrknuxPluginContract {
    * a model or a connection, is chosen by whoever uses it. Defaults to none.
    */
   templates(): OrknuxTemplateDeclaration[];
+
+  /**
+   * The pages this plugin brings, each an entry in the sidebar of one section
+   * of the interface. Each is `{ name, title, description?, perspective,
+   * render(context), handle?(call, context) }`: `perspective` is the section
+   * that lists it - `Admin` for administrators only, with no workspace -
+   * `render` answers the page's body as HTML, and `handle` answers what the
+   * page asks through `orknux.call(action, data)`. Both are handed a context
+   * carrying `settings`, the `workspaceId`, the `perspective` and the `page`.
+   * Defaults to none.
+   *
+   * The HTML is drawn in a sandboxed frame with no origin, no cookies and no
+   * network, inside the server's own card, because it is the plugin's markup
+   * shown to somebody signed in: whatever it does, it can do only to itself,
+   * and anything it needs from the server it asks `handle` for, which runs
+   * here under the plugin's own grants like any other call.
+   */
+  pages(): OrknuxPageDeclaration[];
 
   /**
    * The kinds of host this plugin talks to, each `{ name, label, description,
