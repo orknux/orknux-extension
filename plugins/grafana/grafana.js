@@ -744,7 +744,48 @@ function dashboardsSearched(grafana, query, tag, folder, limit) {
   const found = call(connection, {
     path: `/api/search${queryOf([['type', 'dash-db'], ['query', given(query)], ['tag', listOf(tag)], ['folderUIDs', folderUid], ['limit', most + 1]])}`,
   });
-  const hits = Array.isArray(found) ? found : [];
+  let hits = Array.isArray(found) ? found : [];
+  /*
+   * Grafana's search matches titles, so a uid or a link asked for - what an
+   * agent holds after reading one - found nothing, and the agent was told
+   * there was no such dashboard. Tried as a uid before saying so.
+   */
+  if (hits.length === 0 && given(query).length > 0) {
+    const uid = uidIn(given(query));
+    if (/^[A-Za-z0-9_-]{1,40}$/.test(uid)) {
+      try {
+        const one = call(connection, { path: `/api/dashboards/uid/${encodeURIComponent(uid)}` });
+        const meta = at(one, 'meta') ?? {};
+        const board = at(one, 'dashboard') ?? {};
+        hits = [{ uid: at(board, 'uid') ?? uid, title: at(board, 'title'), folderTitle: at(meta, 'folderTitle'), tags: at(board, 'tags') ?? [], isStarred: at(meta, 'isStarred'), url: at(meta, 'url') }];
+      } catch (failed) {
+        if (failed.status !== 404 && failed.status !== 403) throw failed;
+      }
+    }
+  }
+  /*
+   * Grafana answers a search by a token whose service account has no role
+   * with 200 and an empty list, not a refusal - so "no dashboards" was said
+   * where the token was the trouble. An empty answer asks whether this token
+   * may read anything at all before it is believed.
+   */
+  if (hits.length === 0) {
+    try {
+      call(connection, { path: '/api/org' });
+    } catch (failed) {
+      if (failed.status === 403) {
+        throw Object.assign(
+          new Error(
+            "Grafana answered the search with no dashboards, and refuses this token even its own organisation (403) - " +
+              "the token's service account has no role, so Grafana shows it nothing. Give the service account the Viewer role " +
+              '(Administration -> Users and access -> Service accounts), or use a token of one that has it',
+          ),
+          { status: 403 },
+        );
+      }
+      throw failed;
+    }
+  }
   const dashboards = hits.slice(0, most).map((one) => ({
     uid: at(one, 'uid'),
     title: at(one, 'title'),
@@ -758,6 +799,9 @@ function dashboardsSearched(grafana, query, tag, folder, limit) {
     shown: dashboards.length,
     cut: hits.length > most,
     ...(hits.length > most ? { note: `there were more than ${most} - narrow by query, tag or folder, or raise limit` } : {}),
+    ...(hits.length === 0 && given(query).length > 0
+      ? { note: `no dashboard title contains ${given(query)}, and it is no dashboard's uid - Grafana's search matches titles; leave query out to list every dashboard this token can see` }
+      : {}),
   };
 }
 

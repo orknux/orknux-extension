@@ -10362,3 +10362,72 @@ test("grafana's webhook takes a Grafana's signature or its bearer token, and rea
   assert.deepEqual([alert.name, alert.state, alert.endsAt, alert.dashboardUid, alert.panelId, alert.value], ['HighLatency', 'firing', null, 'api-uid', 2, "[ var='A' value=2.7 ]"]);
   assert.deepEqual(alert.values, { A: 2.7 });
 });
+
+test('grafana searchDashboards finds a dashboard by its uid or link, which Grafana\'s own search does not match', async () => {
+  const url = new URL(`../../plugins/grafana/grafana.js`, import.meta.url);
+  const { default: Grafana } = await import(url.href);
+  const plugin = Object.create(Grafana.prototype);
+  const search = plugin.functions().find((one) => one.name === 'searchDashboards');
+  const grafana = { url: 'http://grafana.test:3000/d/prom-self/prometheus-self?orgId=1', headers: { authorization: 'Bearer glsa_x' } };
+  const asked = [];
+  const door = globalThis.orknux.http.request;
+  let byUid;
+  let byLink;
+  let none;
+  try {
+    globalThis.orknux.http.request = (what) => {
+      asked.push(what.url);
+      if (what.url.includes('/api/search')) return { status: 200, headers: {}, body: '[]', json: [] };
+      if (what.url.endsWith('/api/org')) return { status: 200, headers: {}, body: '{}', json: { id: 1, name: 'Main Org.' } };
+      if (what.url.endsWith('/api/dashboards/uid/orknux-sample')) {
+        return {
+          status: 200,
+          headers: {},
+          body: '{}',
+          json: { meta: { url: '/d/orknux-sample/prometheus-overview-sample', folderTitle: 'General' }, dashboard: { uid: 'orknux-sample', title: 'Prometheus overview (sample)', tags: ['sample'] } },
+        };
+      }
+      return { status: 404, headers: {}, body: '{"message":"Dashboard not found"}', json: { message: 'Dashboard not found' } };
+    };
+    byUid = search.run(grafana, 'orknux-sample', null, null, 50);
+    byLink = search.run(grafana, 'http://grafana.test:3000/d/orknux-sample/prometheus-overview-sample', null, null, 50);
+    none = search.run(grafana, 'nothing-like-this', null, null, 50);
+  } finally {
+    globalThis.orknux.http.request = door;
+  }
+  assert.equal(byUid.shown, 1);
+  assert.equal(byUid.dashboards[0].title, 'Prometheus overview (sample)');
+  assert.equal(byUid.dashboards[0].url, 'http://grafana.test:3000/d/orknux-sample/prometheus-overview-sample');
+  assert.equal(byLink.dashboards[0].uid, 'orknux-sample');
+  /* The connection's address was a dashboard's link; the calls go to Grafana's root. */
+  assert.ok(asked.every((one) => one.startsWith('http://grafana.test:3000/api/')), asked.join(' '));
+  assert.equal(none.shown, 0);
+  assert.match(none.note, /matches titles/);
+});
+
+test('grafana searchDashboards says when the token has no role, where Grafana answers an empty list rather than refusing', async () => {
+  const url = new URL(`../../plugins/grafana/grafana.js`, import.meta.url);
+  const { default: Grafana } = await import(url.href);
+  const plugin = Object.create(Grafana.prototype);
+  const search = plugin.functions().find((one) => one.name === 'searchDashboards');
+  const grafana = { url: 'http://grafana.test:3000', headers: { authorization: 'Bearer glsa_norole' } };
+  const door = globalThis.orknux.http.request;
+  let thrown;
+  try {
+    // What Grafana 11 answers a service account with no basic role: search 200 [], everything else 403.
+    globalThis.orknux.http.request = (what) =>
+      what.url.includes('/api/search')
+        ? { status: 200, headers: {}, body: '[]', json: [] }
+        : { status: 403, headers: {}, body: '{"message":"You\'ll need additional permissions to perform this action. Permissions needed: orgs:read"}', json: { message: "You'll need additional permissions to perform this action. Permissions needed: orgs:read" } };
+    try {
+      search.run(grafana, '', null, null, 50);
+    } catch (failed) {
+      thrown = failed;
+    }
+  } finally {
+    globalThis.orknux.http.request = door;
+  }
+  assert.ok(thrown, 'an empty search by a token with no role was believed');
+  assert.match(thrown.message, /no role/);
+  assert.match(thrown.message, /Viewer/);
+});
