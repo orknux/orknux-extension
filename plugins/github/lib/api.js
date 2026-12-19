@@ -134,6 +134,26 @@ export function call(settings, asked) {
 }
 
 /**
+ * One call for bytes rather than text - an Actions artifact is a zip, which
+ * would not survive being read as a string. Authenticated the way `call` is,
+ * and answered as `orknux.http.download` answers: `status`, `base64`, `size`
+ * and `contentType`. GitHub answers the API address with a redirect to
+ * signed storage; the server follows it, and leaves the token behind at the
+ * host change, so only the signed address is sent on.
+ */
+export function download(settings, path) {
+  const fetched = orknux.http.download(apiRoot(settings) + path, {
+    ...credential(settings),
+    accept: 'application/vnd.github+json',
+    'x-github-api-version': '2022-11-28',
+  });
+  if (fetched.error !== undefined) {
+    throw new Error(`could not reach GitHub: ${fetched.error}`);
+  }
+  return fetched;
+}
+
+/**
  * Where GraphQL answers: beside the REST root on github.com, and at
  * `/api/graphql` on an Enterprise Server, whose REST root is `/api/v3`.
  */

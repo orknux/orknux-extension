@@ -115,6 +115,7 @@ import {
   at,
   call,
   changedFile,
+  download,
   escapedPath,
   graphql,
   header,
@@ -555,6 +556,139 @@ export default class Github extends OrknuxPlugin {
           { name: 'sha', kind: 'string', description: 'The commit this is about.' },
           { name: 'statuses', kind: 'array', of: 'Reporter', description: 'From the commit status API.' },
           { name: 'checks', kind: 'array', of: 'Reporter', description: 'From check runs — Actions, and apps.' },
+        ],
+      }),
+
+      new OrknuxObject({
+        name: 'WorkflowRun',
+        description: 'One run of a GitHub Actions workflow.',
+        properties: [
+          { name: 'id', kind: 'number', description: 'What runJobs, runArtifacts and rerunFailedJobs take.' },
+          { name: 'name', kind: 'string', description: 'The workflow it is a run of.' },
+          { name: 'title', kind: 'string', description: 'What the site shows for the run: usually the head commit\'s subject.' },
+          { name: 'workflowId', kind: 'number', description: 'The workflow, by id.' },
+          { name: 'runNumber', kind: 'number', description: 'The #n the site shows.' },
+          { name: 'runAttempt', kind: 'number', description: 'Which attempt this is: 1, then one more per re-run.' },
+          { name: 'branch', kind: 'string', description: 'The head branch.' },
+          { name: 'headSha', kind: 'string', description: 'The commit it built.' },
+          { name: 'event', kind: 'string', description: 'What started it: push, pull_request, schedule, workflow_dispatch…' },
+          { name: 'status', kind: 'string', description: 'queued, in_progress, waiting, completed…' },
+          { name: 'conclusion', kind: 'string', description: 'Once completed: success, failure, cancelled, skipped, timed_out… Null before.' },
+          { name: 'actor', kind: 'string', description: 'The login that started it.' },
+          { name: 'created', kind: 'string', description: 'ISO 8601.' },
+          { name: 'updated', kind: 'string', description: 'ISO 8601.' },
+          { name: 'url', kind: 'string', description: 'The run, for a person to open.' },
+        ],
+      }),
+
+      new OrknuxObject({
+        name: 'WorkflowRuns',
+        description: "A repository's Actions runs, newest first.",
+        properties: [
+          { name: 'total', kind: 'number', description: 'How many runs match, whether or not all are listed.' },
+          { name: 'runs', kind: 'array', of: 'WorkflowRun', description: 'Capped by limit.' },
+        ],
+      }),
+
+      new OrknuxObject({
+        name: 'JobStep',
+        description: 'One step of an Actions job.',
+        properties: [
+          { name: 'number', kind: 'number', description: 'Its place in the job, from 1.' },
+          { name: 'name', kind: 'string', description: 'As the workflow names it, or Run <command> where it does not.' },
+          { name: 'status', kind: 'string', description: 'queued, in_progress, completed.' },
+          { name: 'conclusion', kind: 'string', description: 'success, failure, skipped, cancelled… Null until it finishes.' },
+        ],
+      }),
+
+      new OrknuxObject({
+        name: 'Job',
+        description: 'One job of an Actions run, with its steps.',
+        properties: [
+          { name: 'id', kind: 'number', description: 'What jobLog takes.' },
+          { name: 'name', kind: 'string', description: 'As the workflow names it, matrix values included.' },
+          { name: 'status', kind: 'string', description: 'queued, in_progress, waiting, completed.' },
+          { name: 'conclusion', kind: 'string', description: 'success, failure, cancelled, skipped, timed_out… Null until it finishes.' },
+          { name: 'started', kind: 'string', description: 'ISO 8601.' },
+          { name: 'completed', kind: 'string', description: 'ISO 8601; null while it runs.' },
+          { name: 'runAttempt', kind: 'number', description: 'Which attempt of the run it belongs to.' },
+          { name: 'failedStep', kind: 'string', description: 'The name of the first step that failed, or null.' },
+          { name: 'url', kind: 'string', description: 'The job, for a person to open.' },
+          { name: 'steps', kind: 'array', of: 'JobStep', description: 'In the order they run.' },
+        ],
+      }),
+
+      new OrknuxObject({
+        name: 'RunJobs',
+        description: 'The jobs of one Actions run, and which of them failed.',
+        properties: [
+          { name: 'runId', kind: 'number', description: 'The run these belong to.' },
+          { name: 'total', kind: 'number', description: 'How many jobs the run has, whether or not all are listed.' },
+          { name: 'failed', kind: 'array', of: 'string', description: 'The names of the jobs that ended failure or timed_out.' },
+          { name: 'jobs', kind: 'array', of: 'Job', description: 'Up to 100.' },
+          { name: 'truncated', kind: 'boolean', description: 'True where the run has more jobs than are listed.' },
+        ],
+      }),
+
+      new OrknuxObject({
+        name: 'JobLog',
+        description: "A stretch of one Actions job's log, each line under its number in the whole log.",
+        properties: [
+          { name: 'jobId', kind: 'number', description: 'The job it is the log of.' },
+          { name: 'lines', kind: 'number', description: 'How many lines the whole log has.' },
+          { name: 'step', kind: 'string', description: 'With failedStepOnly: the step the stretch is from. Null otherwise.' },
+          { name: 'from', kind: 'number', description: 'The first line of the stretch read, 1-based.' },
+          { name: 'to', kind: 'number', description: 'The last line of the stretch read, inclusive.' },
+          { name: 'matched', kind: 'number', description: 'With grep: how many lines matched. Null otherwise.' },
+          { name: 'text', kind: 'string', description: 'The lines, as `  12| text`, timestamps taken off.' },
+          { name: 'truncated', kind: 'boolean', description: 'True where something asked for was left out to keep the answer small.' },
+          { name: 'note', kind: 'string', description: 'What was left out and how to read more, or null where nothing was.' },
+        ],
+      }),
+
+      new OrknuxObject({
+        name: 'Artifact',
+        description: 'One file an Actions run uploaded.',
+        properties: [
+          { name: 'id', kind: 'number', description: 'What downloadArtifact takes.' },
+          { name: 'name', kind: 'string', description: 'As the workflow named it.' },
+          { name: 'size', kind: 'number', description: 'In bytes, zipped.' },
+          { name: 'expired', kind: 'boolean', description: 'Past its retention: listed, but no longer downloadable.' },
+          { name: 'created', kind: 'string', description: 'ISO 8601.' },
+          { name: 'expires', kind: 'string', description: 'ISO 8601.' },
+        ],
+      }),
+
+      new OrknuxObject({
+        name: 'ArtifactList',
+        description: "An Actions run's artifacts.",
+        properties: [
+          { name: 'total', kind: 'number', description: 'How many the run has, whether or not all are listed.' },
+          { name: 'artifacts', kind: 'array', of: 'Artifact', description: 'Capped by limit.' },
+        ],
+      }),
+
+      new OrknuxObject({
+        name: 'ArtifactDownload',
+        description: 'An artifact fetched as its zip, kept in the session under a key.',
+        properties: [
+          { name: 'id', kind: 'number', description: 'Which artifact.' },
+          { name: 'name', kind: 'string', description: 'As the workflow named it.' },
+          { name: 'size', kind: 'number', description: 'Bytes fetched.' },
+          { name: 'contentType', kind: 'string', description: 'application/zip.' },
+          { name: 'contentKey', kind: 'string', description: 'Where the session keeps the zip: what a tool that uploads or saves a file takes. Empty where there is no session.' },
+          { name: 'base64', kind: 'string', description: 'The zip itself, only where there was no session to keep it in. Null otherwise.' },
+        ],
+      }),
+
+      new OrknuxObject({
+        name: 'Rerun',
+        description: 'A run asked to try its failed jobs again, as it stands afterwards.',
+        properties: [
+          { name: 'runId', kind: 'number', description: 'Which run.' },
+          { name: 'runAttempt', kind: 'number', description: 'The attempt now running - one more than before.' },
+          { name: 'status', kind: 'string', description: 'Usually queued, straight afterwards.' },
+          { name: 'url', kind: 'string', description: 'The run, for a person to open.' },
         ],
       }),
 
@@ -1086,6 +1220,15 @@ it said, and a \`url\` for the run. Find the one that failed and read what it
 actually said. A build is red for a reason that is usually one line long, and
 the whole job here turns on quoting that line rather than paraphrasing it.
 
+Where it is an Actions check, read the run itself rather than the summary:
+\`github_workflowRuns\` with the head sha as \`headSha\` finds the run,
+\`github_runJobs\` says which job and which step failed, and
+\`github_jobLog\` with \`failedStepOnly\` true answers what that step
+printed - add \`grep\` for the error you are after rather than reading a
+whole log. Where the log says the failure had nothing to do with the change -
+a runner lost, a registry timing out - \`github_rerunFailedJobs\` tries the
+failed jobs again; never re-run a test that failed on its own assertion.
+
 \`github_openFile\` at the head sha shows what the failing code is now, and
 \`github_fileHistory\` shows whether the line arrived in this PR or was
 already there. That is worth a call before blaming anybody: a check that was
@@ -1187,6 +1330,12 @@ minutes for everybody on the PR.`,
       new OrknuxFunctionTool({ function: 'compare' }),
       new OrknuxFunctionTool({ function: 'reviews' }),
       new OrknuxFunctionTool({ function: 'buildStatus' }),
+      new OrknuxFunctionTool({ function: 'workflowRuns' }),
+      new OrknuxFunctionTool({ function: 'runJobs' }),
+      new OrknuxFunctionTool({ function: 'jobLog' }),
+      new OrknuxFunctionTool({ function: 'runArtifacts' }),
+      new OrknuxFunctionTool({ function: 'downloadArtifact' }),
+      new OrknuxFunctionTool({ function: 'rerunFailedJobs' }),
       new OrknuxFunctionTool({ function: 'openFile' }),
       new OrknuxFunctionTool({ function: 'findInFile' }),
       new OrknuxFunctionTool({ function: 'fileHistory' }),
@@ -1802,6 +1951,275 @@ minutes for everybody on the PR.`,
             sha: at(combined, 'sha'),
             statuses: statuses,
             checks: checks,
+          };
+        },
+      }),
+
+      new OrknuxFunction({
+        name: 'workflowRuns',
+        description:
+          "A repository's GitHub Actions runs, newest first: id, name, branch, headSha, event, status, " +
+          'conclusion, runAttempt, created, updated and url each. Pass owner and repo (or the repo as ' +
+          'owner/name, or an empty owner for the configured organization). Every filter is optional: ' +
+          'branch; status, which takes a status (queued, in_progress, completed) or a conclusion ' +
+          '(failure, success, cancelled, timed_out…); event (push, pull_request, schedule…); workflow, ' +
+          'as its file name (ci.yml), its id or its name; and headSha, the commit built. limit caps ' +
+          'the list (100 at most). runJobs takes a run id and says which step failed.',
+        params: [
+          GITHUB,
+          { name: 'owner', type: 'string' },
+          { name: 'repo', type: 'string' },
+          { name: 'branch', type: 'string', required: false, default: '' },
+          { name: 'status', type: 'string', required: false, default: '' },
+          { name: 'event', type: 'string', required: false, default: '' },
+          { name: 'workflow', type: 'string', required: false, default: '' },
+          { name: 'headSha', type: 'string', required: false, default: '' },
+          { name: 'limit', type: 'number', required: false, default: 20 },
+        ],
+        returnType: 'WorkflowRuns',
+        run: (github, owner, repo, branch, status, event, workflow, headSha, limit) => {
+          const settings = through(this.settings, github);
+          const base = repoPath(settings, owner, repo);
+          const which = workflowOf(settings, base, workflow);
+          const query = [
+            ['branch', branch],
+            ['status', status],
+            ['event', event],
+            ['head_sha', headSha],
+          ]
+            .filter(([, value]) => typeof value === 'string' && value.trim().length > 0)
+            .map(([name, value]) => `${name}=${encodeURIComponent(value.trim())}`);
+          query.push(`per_page=${pageSize(Math.trunc(Number(limit) || 20))}`);
+          // A run's pull requests are a list per run that nothing here reads, and the bulk of the answer.
+          query.push('exclude_pull_requests=true');
+          const root = which === null ? `${base}/actions/runs` : `${base}/actions/workflows/${encodeURIComponent(which)}/runs`;
+          const listed = read(settings, { path: `${root}?${query.join('&')}` }).json;
+          return {
+            total: at(listed, 'total_count') ?? 0,
+            runs: (at(listed, 'workflow_runs') ?? []).map(workflowRun),
+          };
+        },
+      }),
+
+      new OrknuxFunction({
+        name: 'runJobs',
+        description:
+          'The jobs of one GitHub Actions run, each with its steps - so which step failed is read, not ' +
+          'guessed. Pass owner and repo (or the repo as owner/name, or an empty owner for the configured ' +
+          'organization) and the run id from workflowRuns (or the number in a run url, ' +
+          '.../actions/runs/<id>). attempt reads an earlier attempt of a re-run run; left out, the latest. ' +
+          'Each job answers id, name, status, conclusion, started, completed, url, failedStep and its ' +
+          'steps (number, name, status, conclusion); failed names the jobs that failed. jobLog takes a ' +
+          "job id and reads what it printed.",
+        params: [
+          GITHUB,
+          { name: 'owner', type: 'string' },
+          { name: 'repo', type: 'string' },
+          { name: 'runId', type: 'number' },
+          { name: 'attempt', type: 'number', required: false, default: 0 },
+        ],
+        returnType: 'RunJobs',
+        run: (github, owner, repo, runId, attempt) => {
+          const settings = through(this.settings, github);
+          const base = repoPath(settings, owner, repo);
+          const run = idOf(runId, 'runId');
+          const tried = Math.trunc(Number(attempt) || 0);
+          const path =
+            tried > 0
+              ? `${base}/actions/runs/${run}/attempts/${tried}/jobs?per_page=100`
+              : `${base}/actions/runs/${run}/jobs?filter=latest&per_page=100`;
+          const listed = read(settings, { path }).json;
+          const jobs = (at(listed, 'jobs') ?? []).map(actionsJob);
+          const total = at(listed, 'total_count') ?? jobs.length;
+          return {
+            runId: run,
+            total,
+            failed: jobs.filter((one) => FAILED.includes(one.conclusion)).map((one) => one.name),
+            jobs,
+            truncated: total > jobs.length,
+          };
+        },
+      }),
+
+      new OrknuxFunction({
+        name: 'jobLog',
+        description:
+          "What one GitHub Actions job printed, cut to what is worth reading. Pass owner and repo (or the " +
+          'repo as owner/name, or an empty owner for the configured organization) and the job id from ' +
+          'runJobs. A log runs to thousands of lines, so by default this answers its last tail lines ' +
+          `(200; 0 for all of it). grep, a JavaScript regular expression matched case-insensitively, answers ` +
+          'only the lines that match, each with context lines around it (3 by default). failedStepOnly ' +
+          'first cuts the log to the step that failed - the usual first call on a red build, with ' +
+          'grep or tail narrowing it further. Every line comes under its number in the whole log, ' +
+          `timestamps taken off, and the text is capped at ${LOG_CHARACTERS} characters: truncated and ` +
+          'note say when something was left out and how to read more.',
+        params: [
+          GITHUB,
+          { name: 'owner', type: 'string' },
+          { name: 'repo', type: 'string' },
+          { name: 'jobId', type: 'number' },
+          { name: 'tail', type: 'number', required: false, default: 200 },
+          { name: 'grep', type: 'string', required: false, default: '' },
+          { name: 'context', type: 'number', required: false, default: 3 },
+          { name: 'failedStepOnly', type: 'boolean', required: false, default: false },
+        ],
+        returnType: 'JobLog',
+        run: (github, owner, repo, jobId, tail, grep, context, failedStepOnly) => {
+          const settings = through(this.settings, github);
+          const base = repoPath(settings, owner, repo);
+          const job = idOf(jobId, 'jobId');
+
+          let matcher = null;
+          if (typeof grep === 'string' && grep.length > 0) {
+            try {
+              matcher = new RegExp(grep, 'i');
+            } catch (problem) {
+              throw new Error(`grep is not a regular expression JavaScript accepts: ${problem.message}`);
+            }
+          }
+
+          let answered;
+          try {
+            answered = read(settings, { path: `${base}/actions/jobs/${job}/logs` });
+          } catch (problem) {
+            throw new Error(logRefusal(problem.message, job));
+          }
+          const lines = logLines(answered.body);
+
+          let from = 0;
+          let to = lines.length;
+          let step = null;
+          const notes = [];
+          if (failedStepOnly === true) {
+            const steps = at(read(settings, { path: `${base}/actions/jobs/${job}` }).json, 'steps') ?? [];
+            const failing = steps.find((one) => FAILED.includes(at(one, 'conclusion')));
+            const section = failedSection(lines);
+            step = failing !== undefined ? at(failing, 'name') : null;
+            if (section !== null) {
+              from = section.from;
+              to = section.to;
+              if (step === null) step = section.header;
+            } else {
+              notes.push(
+                step === null
+                  ? 'No step failed and the log holds no ##[error] line, so this is the whole log.'
+                  : `${step} failed, but the log holds no ##[error] line to find it by, so this is the whole log.`,
+              );
+            }
+          }
+
+          return logAnswer(job, lines, from, to, step, matcher, Math.trunc(Number(tail) || 0), context, notes);
+        },
+      }),
+
+      new OrknuxFunction({
+        name: 'runArtifacts',
+        description:
+          'The artifacts one GitHub Actions run uploaded: id, name, size in bytes, expired, created and ' +
+          'expires each. Pass owner and repo (or the repo as owner/name, or an empty owner for the ' +
+          'configured organization) and the run id from workflowRuns. limit caps the list (100 at most). ' +
+          'downloadArtifact fetches one that has not expired.',
+        params: [
+          GITHUB,
+          { name: 'owner', type: 'string' },
+          { name: 'repo', type: 'string' },
+          { name: 'runId', type: 'number' },
+          { name: 'limit', type: 'number', required: false, default: 30 },
+        ],
+        returnType: 'ArtifactList',
+        run: (github, owner, repo, runId, limit) => {
+          const settings = through(this.settings, github);
+          const base = repoPath(settings, owner, repo);
+          const listed = read(settings, {
+            path: `${base}/actions/runs/${idOf(runId, 'runId')}/artifacts?per_page=${pageSize(Math.trunc(Number(limit) || 30))}`,
+          }).json;
+          return {
+            total: at(listed, 'total_count') ?? 0,
+            artifacts: (at(listed, 'artifacts') ?? []).map(artifactOf),
+          };
+        },
+      }),
+
+      new OrknuxFunction({
+        name: 'downloadArtifact',
+        description:
+          'Fetches one GitHub Actions artifact as the zip GitHub serves, and keeps it in this session: ' +
+          'contentKey is what a tool that uploads, attaches or saves a file takes. Pass owner and repo ' +
+          '(or the repo as owner/name, or an empty owner for the configured organization) and the ' +
+          `artifact id from runArtifacts. Up to ${ARTIFACT_MB} MB; an expired artifact is refused, ` +
+          'because GitHub no longer has it.',
+        params: [
+          GITHUB,
+          { name: 'owner', type: 'string' },
+          { name: 'repo', type: 'string' },
+          { name: 'artifactId', type: 'number' },
+        ],
+        returnType: 'ArtifactDownload',
+        run: (github, owner, repo, artifactId) => {
+          const settings = through(this.settings, github);
+          const base = repoPath(settings, owner, repo);
+          const id = idOf(artifactId, 'artifactId');
+          const artifact = artifactOf(read(settings, { path: `${base}/actions/artifacts/${id}` }).json);
+          if (artifact.expired === true) {
+            throw new Error(`artifact ${id} (${artifact.name}) has expired, so GitHub no longer has it to give`);
+          }
+          if (typeof artifact.size === 'number' && artifact.size > ARTIFACT_MB * 1024 * 1024) {
+            throw new Error(
+              `artifact ${id} (${artifact.name}) is ${Math.ceil(artifact.size / 1048576)} MB, more than the ` +
+                `${ARTIFACT_MB} MB a download may be - open it from the run's page instead`,
+            );
+          }
+          const path = `${base}/actions/artifacts/${id}/zip`;
+          const fetched = download(settings, path);
+          if (fetched.status >= 400) {
+            throw new Error(`GitHub answered ${fetched.status} for ${path}`);
+          }
+          const key = `github.artifact.${id}`;
+          const kept = orknux.session.store.put(key, fetched.base64, { contentType: 'application/zip', binary: true });
+          if (kept.error !== undefined && !/no session store here/.test(String(kept.error))) {
+            throw new Error(
+              `fetched ${artifact.name}, but could not keep it in this session: ${kept.error}. ` +
+                'An administrator can raise Session Value Size under Admin -> Settings.',
+            );
+          }
+          return {
+            id,
+            name: artifact.name,
+            size: fetched.size,
+            contentType: 'application/zip',
+            contentKey: kept.error === undefined ? key : '',
+            // Only where there was nowhere to keep it - a workflow step or an MCP call has no session.
+            base64: kept.error === undefined ? null : fetched.base64,
+          };
+        },
+      }),
+
+      new OrknuxFunction({
+        name: 'rerunFailedJobs',
+        description:
+          'Writes: starts a new attempt of one GitHub Actions run that re-runs only its failed jobs, and ' +
+          'the jobs that depend on them. Pass owner and repo (or the repo as owner/name, or an empty ' +
+          'owner for the configured organization) and the run id from workflowRuns. Only a finished run ' +
+          'can be re-run. Answers runAttempt, the attempt now running, its status and url. Read why it ' +
+          'failed first (runJobs, jobLog): a re-run fixes a flaky job, not a broken one.',
+        params: [
+          GITHUB,
+          { name: 'owner', type: 'string' },
+          { name: 'repo', type: 'string' },
+          { name: 'runId', type: 'number' },
+        ],
+        returnType: 'Rerun',
+        run: (github, owner, repo, runId) => {
+          const settings = through(this.settings, github);
+          const base = repoPath(settings, owner, repo);
+          const run = idOf(runId, 'runId');
+          read(settings, { method: 'POST', path: `${base}/actions/runs/${run}/rerun-failed-jobs` });
+          const now = read(settings, { path: `${base}/actions/runs/${run}` }).json;
+          return {
+            runId: run,
+            runAttempt: at(now, 'run_attempt'),
+            status: at(now, 'status'),
+            url: at(now, 'html_url'),
           };
         },
       }),
@@ -2509,4 +2927,257 @@ function drafted(settings, owner, repo, number, draft) {
   );
   const moved = at(at(data, mutation), 'pullRequest');
   return { number: state.number, draft: at(moved, 'isDraft') === true, url: at(moved, 'url') ?? state.url };
+}
+
+/*
+ * GitHub Actions.
+ *
+ * The runs, jobs and logs a build is made of, read so an agent can say which
+ * step failed and quote what it printed - buildStatus answers that a check is
+ * red, these answer why.
+ */
+
+/** How much of a job's log one answer carries, in characters - a few thousand lines at most. */
+const LOG_CHARACTERS = 40000;
+
+/** The largest artifact downloadArtifact asks for: the server's own default ceiling on a plugin download. */
+const ARTIFACT_MB = 5;
+
+/** The conclusions that make a job or a step the one to read. */
+const FAILED = ['failure', 'timed_out'];
+
+/** The time stamp GitHub writes at the start of every log line - thirty characters a line nobody reads. */
+const STAMP = /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z ?/;
+
+/**
+ * Where a step's output starts. GitHub opens every step - a `run` and a `uses`
+ * alike - with a group titled `Run …`; a group a script opens itself almost
+ * never is.
+ */
+const STEP_START = /^##\[group\]Run /;
+
+/** Where the steps end and the runner tidies up after them. */
+const STEPS_OVER = /^(?:Post job cleanup\.|##\[group\]Post |Cleaning up orphan processes)/;
+
+/** An id a model may hand over as a number or as the digits of one. */
+function idOf(value, name) {
+  const id = Math.trunc(Number(value));
+  if (!Number.isFinite(id) || id <= 0) {
+    throw new Error(`${name} has to be the id GitHub gave it, a positive number, not ${JSON.stringify(value)}`);
+  }
+  return id;
+}
+
+/**
+ * The workflow a filter means, as the path segment GitHub takes: an id or a
+ * file name as given, and a name looked up - because a model asked about "the
+ * CI workflow" says `CI`, and the API only knows `ci.yml`. Null where none was
+ * named.
+ */
+function workflowOf(settings, base, workflow) {
+  const named = typeof workflow === 'string' ? workflow.trim() : '';
+  if (named.length === 0) return null;
+  if (/^\d+$/.test(named) || /\.ya?ml$/i.test(named)) return named.replace(/^\.github\/workflows\//, '');
+  const listed = at(read(settings, { path: `${base}/actions/workflows?per_page=100` }).json, 'workflows') ?? [];
+  const found = listed.find((one) => String(at(one, 'name') ?? '').toLowerCase() === named.toLowerCase());
+  if (found === undefined) {
+    const there = listed.map((one) => `${at(one, 'name')} (${String(at(one, 'path') ?? '').split('/').pop()})`);
+    throw new Error(
+      `no workflow is called ${named}: ` + (there.length > 0 ? `there are ${there.join(', ')}` : 'the repository has none'),
+    );
+  }
+  return String(at(found, 'id'));
+}
+
+/** One run, as workflowRuns lists it. */
+function workflowRun(one) {
+  return {
+    id: at(one, 'id'),
+    name: at(one, 'name'),
+    title: at(one, 'display_title'),
+    workflowId: at(one, 'workflow_id'),
+    runNumber: at(one, 'run_number'),
+    runAttempt: at(one, 'run_attempt'),
+    branch: at(one, 'head_branch'),
+    headSha: at(one, 'head_sha'),
+    event: at(one, 'event'),
+    status: at(one, 'status'),
+    conclusion: at(one, 'conclusion'),
+    actor: at(at(one, 'actor'), 'login'),
+    created: at(one, 'created_at'),
+    updated: at(one, 'updated_at'),
+    url: at(one, 'html_url'),
+  };
+}
+
+/** One job with its steps, and the first of them that failed named on its own. */
+function actionsJob(one) {
+  const steps = (at(one, 'steps') ?? []).map((step) => ({
+    number: at(step, 'number'),
+    name: at(step, 'name'),
+    status: at(step, 'status'),
+    conclusion: at(step, 'conclusion'),
+  }));
+  const failing = steps.find((step) => FAILED.includes(step.conclusion));
+  return {
+    id: at(one, 'id'),
+    name: at(one, 'name'),
+    status: at(one, 'status'),
+    conclusion: at(one, 'conclusion'),
+    started: at(one, 'started_at'),
+    completed: at(one, 'completed_at'),
+    runAttempt: at(one, 'run_attempt'),
+    failedStep: failing === undefined ? null : failing.name,
+    url: at(one, 'html_url'),
+    steps,
+  };
+}
+
+/** One artifact, as runArtifacts lists it. */
+function artifactOf(one) {
+  return {
+    id: at(one, 'id'),
+    name: at(one, 'name'),
+    size: at(one, 'size_in_bytes'),
+    expired: at(one, 'expired') === true,
+    created: at(one, 'created_at'),
+    expires: at(one, 'expires_at'),
+  };
+}
+
+/**
+ * A log refused, said so that whoever reads it knows what to change. The two
+ * that are not GitHub's: a log larger than the server reads as text, and the
+ * storage GitHub redirects to being somewhere the proxy rules do not allow.
+ */
+function logRefusal(said, job) {
+  if (/larger than/.test(said)) {
+    return (
+      `job ${job}'s log is longer than this server reads through a plugin (${said.replace(/^could not reach GitHub: /, '')}). ` +
+      'An administrator can raise the largest text answer a plugin may read under Admin -> Settings -> Limits; ' +
+      'until then, open the job on the site'
+    );
+  }
+  if (/may not be reached/.test(said)) {
+    return (
+      `${said} - GitHub hands a job's log out from its own storage, by a redirect, and the installation's ` +
+      'proxy rules have to allow that host as well as the API'
+    );
+  }
+  if (/ 410\b/.test(said)) {
+    return `${said} - GitHub keeps a job's log only as long as the repository's retention says, and this one is gone`;
+  }
+  return said;
+}
+
+/** A log's lines, time stamps off, a byte-order mark and the closing newline gone. */
+function logLines(body) {
+  const text = String(body ?? '').replace(/^\uFEFF/, '');
+  if (text.length === 0) return [];
+  const lines = text.split('\n');
+  if (lines[lines.length - 1] === '') lines.pop();
+  return lines.map((line) => (line.endsWith('\r') ? line.slice(0, -1) : line).replace(STAMP, ''));
+}
+
+/**
+ * The stretch of a log belonging to the step that failed, as `[from, to)`
+ * line indexes: from the `Run …` group above the first `##[error]` to the next
+ * step's group, or to where the runner starts tidying up. Null where the log
+ * holds no error to find it by.
+ */
+function failedSection(lines) {
+  const error = lines.findIndex((line) => line.startsWith('##[error]'));
+  if (error === -1) return null;
+  let from = error;
+  while (from > 0 && !STEP_START.test(lines[from])) from--;
+  let to = error + 1;
+  while (to < lines.length && !STEP_START.test(lines[to]) && !STEPS_OVER.test(lines[to])) to++;
+  const header = STEP_START.test(lines[from]) ? lines[from].slice('##[group]'.length) : null;
+  return { from, to, header };
+}
+
+/** One line as jobLog answers it: under its number in the whole log, cut where it runs on. */
+function numberedLine(lines, index, width) {
+  return `${String(index + 1).padStart(width, ' ')}| ${clipped(lines[index])}`;
+}
+
+/**
+ * What jobLog answers: the stretch `[from, to)` of the log, narrowed to the
+ * lines grep matched with their context or else to its last `tail`, and then
+ * held under LOG_CHARACTERS - keeping the end of a tail, where a failure is,
+ * and the first of the matches, where it started.
+ */
+function logAnswer(job, lines, from, to, step, matcher, tail, context, notes) {
+  const width = Math.max(String(lines.length).length, 4);
+  let shown = [];
+  let matched = null;
+  let truncated = false;
+
+  if (matcher !== null) {
+    const around = Math.min(Math.max(Math.trunc(Number(context) || 0), 0), 20);
+    const wanted = [];
+    matched = 0;
+    let reach = -1;
+    for (let index = from; index < to; index++) {
+      if (!matcher.test(lines[index])) continue;
+      matched++;
+      const start = Math.max(index - around, from, reach + 1);
+      if (wanted.length > 0 && start > reach + 1) wanted.push(-1);
+      const end = Math.min(index + around, to - 1);
+      for (let at = start; at <= end; at++) wanted.push(at);
+      reach = Math.max(reach, end);
+    }
+    let size = 0;
+    for (const index of wanted) {
+      const line = index === -1 ? '--' : numberedLine(lines, index, width);
+      if (size + line.length + 1 > LOG_CHARACTERS) {
+        truncated = true;
+        break;
+      }
+      shown.push(line);
+      size += line.length + 1;
+    }
+    if (matched === 0) notes.push('Nothing matched grep; leave it out to read the end of the log instead.');
+    if (truncated) {
+      notes.push(
+        `${matched} lines matched and only the first ones fit in ${LOG_CHARACTERS} characters - make grep narrower, or context smaller.`,
+      );
+    }
+  } else {
+    const first = tail > 0 ? Math.max(to - tail, from) : from;
+    let size = 0;
+    let start = to;
+    while (start > first) {
+      const line = numberedLine(lines, start - 1, width);
+      if (size + line.length + 1 > LOG_CHARACTERS) break;
+      size += line.length + 1;
+      start--;
+    }
+    for (let index = start; index < to; index++) shown.push(numberedLine(lines, index, width));
+    if (start > first) {
+      truncated = true;
+      notes.push(
+        `Only the last ${to - start} lines fit in ${LOG_CHARACTERS} characters; lines ${first + 1}-${start} were left out - ` +
+          'grep for what you are after to read the earlier ones.',
+      );
+    } else if (first > from) {
+      truncated = true;
+      notes.push(
+        `These are the last ${to - first} lines of ${to - from}; pass a larger tail, or grep, to read lines ${from + 1}-${first}.`,
+      );
+    }
+    from = start;
+  }
+
+  return {
+    jobId: job,
+    lines: lines.length,
+    step,
+    from: Math.min(from + 1, Math.max(to, 1)),
+    to,
+    matched,
+    text: shown.join('\n'),
+    truncated,
+    note: notes.length > 0 ? notes.join(' ') : null,
+  };
 }

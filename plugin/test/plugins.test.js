@@ -145,6 +145,12 @@ test('the github plugin declares what the server would accept', async () => {
     'compare',
     'reviews',
     'buildStatus',
+    'workflowRuns',
+    'runJobs',
+    'jobLog',
+    'runArtifacts',
+    'downloadArtifact',
+    'rerunFailedJobs',
     'openFile',
     'findInFile',
     'fileHistory',
@@ -322,6 +328,288 @@ test('github compare says which way head moved from base, a page of commits at a
   assert.deepEqual(compared.commits.map((one) => one.sha), ['sha3', 'sha4']);
   assert.equal(compared.truncated, true);
   assert.deepEqual(compared.files, [{ path: 'src/app.ts', status: 'modified', additions: 4, deletions: 1, patch: '@@ -1 +1 @@' }]);
+});
+
+/*
+ * The Actions half: a run, its jobs, a job's log, its artifacts - stubbed at
+ * the plugin's one door, so what is asserted is the addresses asked and what
+ * the answers were made into.
+ */
+async function actionsPlugin() {
+  const url = new URL(`../../plugins/github/github.js`, import.meta.url);
+  const { default: Github } = await import(url.href);
+  const plugin = Object.create(Github.prototype);
+  Object.defineProperty(plugin, 'settings', { value: Object.freeze({ github: githubConnection('https://api.github.com', 'ghp_x'), organization: 'acme' }) });
+  return (name) => viaConnection(plugin).find((one) => one.name === name);
+}
+
+/** Runs [body] with GitHub answered by [answer], and answers what was asked. */
+function againstGithub(answer, body) {
+  const asked = [];
+  const door = globalThis.orknux.http.request;
+  globalThis.orknux.http.request = (what) => {
+    asked.push(what);
+    return answer(what);
+  };
+  try {
+    return { result: body(), asked };
+  } finally {
+    globalThis.orknux.http.request = door;
+  }
+}
+
+test('github workflowRuns filters by what was given, looks a workflow up by name, and lists runs newest first', async () => {
+  const fn = await actionsPlugin();
+  const run = (id, conclusion) => ({
+    id, name: 'CI', display_title: 'Fix it', workflow_id: 77, run_number: id, run_attempt: 1,
+    head_branch: 'main', head_sha: `sha${id}`, event: 'push', status: 'completed', conclusion,
+    actor: { login: 'ada' }, created_at: '2026-12-01T10:00:00Z', updated_at: '2026-12-01T10:05:00Z',
+    html_url: `https://github.com/acme/api/actions/runs/${id}`, pull_requests: [],
+  });
+  const { result, asked } = againstGithub(
+    (what) => what.url.includes('/actions/workflows?')
+      ? { status: 200, headers: {}, body: '{}', json: { workflows: [{ id: 77, name: 'CI', path: '.github/workflows/ci.yml' }] } }
+      : { status: 200, headers: {}, body: '{}', json: { total_count: 9, workflow_runs: [run(12, 'failure'), run(11, 'success')] } },
+    () => fn('workflowRuns').run('', 'api', 'main', 'failure', 'push', 'ci', '', 2),
+  );
+  assert.equal(asked[0].url, 'https://api.github.com/repos/acme/api/actions/workflows?per_page=100');
+  assert.equal(asked[1].url, 'https://api.github.com/repos/acme/api/actions/workflows/77/runs?branch=main&status=failure&event=push&per_page=2&exclude_pull_requests=true');
+  assert.equal(asked[1].headers.authorization, 'Bearer ghp_x');
+  assert.equal(result.total, 9);
+  assert.deepEqual(result.runs.map((one) => [one.id, one.conclusion]), [[12, 'failure'], [11, 'success']]);
+  assert.deepEqual(result.runs[0], {
+    id: 12, name: 'CI', title: 'Fix it', workflowId: 77, runNumber: 12, runAttempt: 1, branch: 'main',
+    headSha: 'sha12', event: 'push', status: 'completed', conclusion: 'failure', actor: 'ada',
+    created: '2026-12-01T10:00:00Z', updated: '2026-12-01T10:05:00Z', url: 'https://github.com/acme/api/actions/runs/12',
+  });
+
+  /* A file name is used as it is - no lookup - and nothing given asks for no filter at all. */
+  const plain = againstGithub(
+    () => ({ status: 200, headers: {}, body: '{}', json: { total_count: 0, workflow_runs: [] } }),
+    () => {
+      fn('workflowRuns').run('', 'acme/api', '', '', '', 'ci.yml', 'abc123');
+      fn('workflowRuns').run('', 'api');
+    },
+  );
+  assert.deepEqual(plain.asked.map((one) => one.url), [
+    'https://api.github.com/repos/acme/api/actions/workflows/ci.yml/runs?head_sha=abc123&per_page=20&exclude_pull_requests=true',
+    'https://api.github.com/repos/acme/api/actions/runs?per_page=20&exclude_pull_requests=true',
+  ]);
+
+  /* A name that is no workflow says which ones there are. */
+  assert.throws(
+    () => againstGithub(
+      () => ({ status: 200, headers: {}, body: '{}', json: { workflows: [{ id: 77, name: 'CI', path: '.github/workflows/ci.yml' }] } }),
+      () => fn('workflowRuns').run('', 'api', '', '', '', 'Deploy'),
+    ),
+    /no workflow is called Deploy: there are CI \(ci\.yml\)/,
+  );
+});
+
+test('github runJobs names the step that failed, and reads an earlier attempt where asked', async () => {
+  const fn = await actionsPlugin();
+  const job = (id, name, conclusion, steps) => ({
+    id, name, status: 'completed', conclusion, started_at: '2026-12-01T10:00:00Z', completed_at: '2026-12-01T10:04:00Z',
+    run_attempt: 2, html_url: `https://github.com/acme/api/actions/runs/12/job/${id}`,
+    steps: steps.map(([number, stepName, stepConclusion]) => ({ number, name: stepName, status: 'completed', conclusion: stepConclusion })),
+  });
+  const { result, asked } = againstGithub(
+    () => ({
+      status: 200, headers: {}, body: '{}',
+      json: {
+        total_count: 2,
+        jobs: [
+          job(501, 'lint', 'success', [[1, 'Set up job', 'success'], [2, 'Run npm run lint', 'success']]),
+          job(502, 'test (20)', 'failure', [[1, 'Set up job', 'success'], [2, 'Run npm test', 'failure'], [3, 'Upload coverage', 'skipped']]),
+        ],
+      },
+    }),
+    () => [fn('runJobs').run('', 'api', 12), fn('runJobs').run('', 'api', '12', 1)],
+  );
+  assert.equal(asked[0].url, 'https://api.github.com/repos/acme/api/actions/runs/12/jobs?filter=latest&per_page=100');
+  assert.equal(asked[1].url, 'https://api.github.com/repos/acme/api/actions/runs/12/attempts/1/jobs?per_page=100');
+  const [latest] = result;
+  assert.deepEqual(latest.failed, ['test (20)']);
+  assert.equal(latest.truncated, false);
+  assert.equal(latest.jobs[1].failedStep, 'Run npm test');
+  assert.equal(latest.jobs[0].failedStep, null);
+  assert.deepEqual(latest.jobs[1].steps[1], { number: 2, name: 'Run npm test', status: 'completed', conclusion: 'failure' });
+  assert.equal(latest.jobs[1].url, 'https://github.com/acme/api/actions/runs/12/job/502');
+  assert.throws(() => fn('runJobs').run('', 'api', 'latest'), /runId has to be the id GitHub gave it/);
+});
+
+/* A job's log as GitHub serves it: a byte-order mark, a time stamp on every line, a group per step. */
+function jobLogText(testLines) {
+  const at = (n) => `2026-12-01T10:00:${String(n % 60).padStart(2, '0')}.1234567Z `;
+  const lines = [
+    'Current runner version: 2.321.0',
+    '##[group]Run actions/checkout@v4',
+    'Syncing repository: acme/api',
+    '##[endgroup]',
+    '##[group]Run npm test',
+    'npm test',
+    '##[endgroup]',
+    ...testLines,
+    '##[error]Process completed with exit code 1.',
+    'Post job cleanup.',
+    'Cleaning up orphan processes',
+  ];
+  return '﻿' + lines.map((line, n) => at(n) + line).join('\r\n') + '\r\n';
+}
+
+test('github jobLog answers the tail by default, numbered and without time stamps, and says what it left out', async () => {
+  const fn = await actionsPlugin();
+  const body = jobLogText(['ok 1 - adds', 'not ok 2 - subtracts', '  expected 1, got 2']);
+  const { result, asked } = againstGithub(
+    () => ({ status: 200, headers: {}, body }),
+    () => [fn('jobLog').run('', 'api', 502, 3), fn('jobLog').run('', 'api', 502)],
+  );
+  assert.equal(asked[0].url, 'https://api.github.com/repos/acme/api/actions/jobs/502/logs');
+  const [tailed, whole] = result;
+  assert.equal(tailed.lines, 13);
+  assert.equal(tailed.from, 11);
+  assert.equal(tailed.to, 13);
+  assert.equal(tailed.text, '  11| ##[error]Process completed with exit code 1.\n  12| Post job cleanup.\n  13| Cleaning up orphan processes');
+  assert.equal(tailed.truncated, true);
+  assert.match(tailed.note, /last 3 lines of 13; pass a larger tail, or grep, to read lines 1-10/);
+  assert.equal(tailed.matched, null);
+  assert.equal(tailed.step, null);
+  /* The default tail is longer than this log, so all of it - and nothing to say. */
+  assert.equal(whole.from, 1);
+  assert.match(whole.text, /^ {3}1\| Current runner version: 2\.321\.0\n/);
+  assert.equal(whole.truncated, false);
+  assert.equal(whole.note, null);
+});
+
+test('github jobLog greps with context, and cuts to the failed step', async () => {
+  const fn = await actionsPlugin();
+  const body = jobLogText(['ok 1 - adds', 'not ok 2 - subtracts', '  expected 1, got 2', 'ok 3 - divides']);
+  const { result, asked } = againstGithub(
+    (what) => what.url.endsWith('/logs')
+      ? { status: 200, headers: {}, body }
+      : { status: 200, headers: {}, body: '{}', json: { steps: [{ number: 1, name: 'Set up job', conclusion: 'success' }, { number: 3, name: 'Test', conclusion: 'failure' }] } },
+    () => [
+      fn('jobLog').run('', 'api', 502, 200, 'NOT OK', 1),
+      fn('jobLog').run('', 'api', 502, 200, '', 3, true),
+      fn('jobLog').run('', 'api', 502, 200, 'checkout', 0, true),
+    ],
+  );
+  const [grepped, failed, nothing] = result;
+  /* Case-insensitive, one line either side. */
+  assert.equal(grepped.matched, 1);
+  assert.equal(grepped.text, '   8| ok 1 - adds\n   9| not ok 2 - subtracts\n  10|   expected 1, got 2');
+  assert.equal(grepped.note, null);
+
+  /* From the step's own group to the runner's tidying up; the step named as the job says it. */
+  assert.equal(asked[2].url, 'https://api.github.com/repos/acme/api/actions/jobs/502');
+  assert.equal(failed.step, 'Test');
+  assert.equal(failed.from, 5);
+  assert.equal(failed.to, 12);
+  assert.match(failed.text, /^ {3}5\| ##\[group\]Run npm test\n/);
+  assert.match(failed.text, /12\| ##\[error\]Process completed with exit code 1\.$/);
+  assert.doesNotMatch(failed.text, /checkout|Post job cleanup/);
+
+  /* grep inside the failed step only: checkout belongs to another step. */
+  assert.equal(nothing.matched, 0);
+  assert.equal(nothing.text, '');
+  assert.match(nothing.note, /Nothing matched grep/);
+
+  assert.throws(() => fn('jobLog').run('', 'api', 502, 200, '(unclosed'), /grep is not a regular expression/);
+});
+
+test('github jobLog holds a long log under its cap, keeping the end, and says a refused log in words', async () => {
+  const fn = await actionsPlugin();
+  const many = Array.from({ length: 5000 }, (_, n) => `line ${n} ${'x'.repeat(40)}`);
+  const { result } = againstGithub(
+    () => ({ status: 200, headers: {}, body: jobLogText(many) }),
+    () => fn('jobLog').run('', 'api', 502, 0),
+  );
+  assert.ok(result.text.length <= 40000, `${result.text.length} characters`);
+  assert.equal(result.truncated, true);
+  assert.equal(result.to, result.lines);
+  assert.match(result.text, /Cleaning up orphan processes$/);
+  assert.match(result.note, /Only the last \d+ lines fit in 40000 characters; lines 1-\d+ were left out/);
+
+  assert.throws(
+    () => againstGithub(() => ({ error: 'the answer was larger than 2 MB' }), () => fn('jobLog').run('', 'api', 502)),
+    /log is longer than this server reads through a plugin .*Admin -> Settings -> Limits/,
+  );
+  assert.throws(
+    () => againstGithub(
+      () => ({ error: 'that address may not be reached: productionresultssa1.blob.core.windows.net: not allowed' }),
+      () => fn('jobLog').run('', 'api', 502),
+    ),
+    /proxy rules have to allow that host/,
+  );
+});
+
+test('github runArtifacts lists them, downloadArtifact keeps a zip under a key, and rerunFailedJobs posts and answers the new attempt', async () => {
+  const fn = await actionsPlugin();
+  const artifact = { id: 9, name: 'coverage', size_in_bytes: 2048, expired: false, created_at: '2026-12-01T10:05:00Z', expires_at: '2027-03-01T10:05:00Z' };
+  const listed = againstGithub(
+    () => ({ status: 200, headers: {}, body: '{}', json: { total_count: 1, artifacts: [artifact] } }),
+    () => fn('runArtifacts').run('', 'api', 12, 5),
+  );
+  assert.equal(listed.asked[0].url, 'https://api.github.com/repos/acme/api/actions/runs/12/artifacts?per_page=5');
+  assert.deepEqual(listed.result, {
+    total: 1,
+    artifacts: [{ id: 9, name: 'coverage', size: 2048, expired: false, created: '2026-12-01T10:05:00Z', expires: '2027-03-01T10:05:00Z' }],
+  });
+
+  const downloaded = [];
+  const kept = [];
+  const download_ = globalThis.orknux.http.download;
+  const store = globalThis.orknux.session.store;
+  globalThis.orknux.http.download = (address, headers) => {
+    downloaded.push({ address, headers });
+    return { status: 200, headers: {}, base64: 'UEsDBA==', size: 4, contentType: 'application/zip' };
+  };
+  globalThis.orknux.session.store = { put: (key, value, kind) => { kept.push({ key, value, kind }); return { ok: true }; }, get: () => null, kind: () => null };
+  let fetched;
+  try {
+    fetched = againstGithub(
+      () => ({ status: 200, headers: {}, body: '{}', json: artifact }),
+      () => fn('downloadArtifact').run('', 'api', 9),
+    ).result;
+    assert.throws(
+      () => againstGithub(() => ({ status: 200, headers: {}, body: '{}', json: { ...artifact, expired: true } }), () => fn('downloadArtifact').run('', 'api', 9)),
+      /artifact 9 \(coverage\) has expired/,
+    );
+    assert.throws(
+      () => againstGithub(() => ({ status: 200, headers: {}, body: '{}', json: { ...artifact, size_in_bytes: 50 * 1048576 } }), () => fn('downloadArtifact').run('', 'api', 9)),
+      /is 50 MB, more than the 5 MB a download may be/,
+    );
+  } finally {
+    globalThis.orknux.http.download = download_;
+    globalThis.orknux.session.store = store;
+  }
+  assert.equal(downloaded.length, 1);
+  assert.equal(downloaded[0].address, 'https://api.github.com/repos/acme/api/actions/artifacts/9/zip');
+  assert.equal(downloaded[0].headers.authorization, 'Bearer ghp_x');
+  assert.deepEqual(kept, [{ key: 'github.artifact.9', value: 'UEsDBA==', kind: { contentType: 'application/zip', binary: true } }]);
+  /* What makes bytes answers a key, never the bytes, where there is a session to keep them in. */
+  assert.deepEqual(fetched, { id: 9, name: 'coverage', size: 4, contentType: 'application/zip', contentKey: 'github.artifact.9', base64: null });
+
+  const rerun = againstGithub(
+    (what) => what.method === 'POST'
+      ? { status: 201, headers: {}, body: '' }
+      : { status: 200, headers: {}, body: '{}', json: { id: 12, run_attempt: 2, status: 'queued', html_url: 'https://github.com/acme/api/actions/runs/12' } },
+    () => fn('rerunFailedJobs').run('', 'api', 12),
+  );
+  assert.deepEqual(rerun.asked.map((one) => [one.method, one.url]), [
+    ['POST', 'https://api.github.com/repos/acme/api/actions/runs/12/rerun-failed-jobs'],
+    ['GET', 'https://api.github.com/repos/acme/api/actions/runs/12'],
+  ]);
+  assert.deepEqual(rerun.result, { runId: 12, runAttempt: 2, status: 'queued', url: 'https://github.com/acme/api/actions/runs/12' });
+
+  /* A run still going is GitHub's to refuse, and its words come through. */
+  assert.throws(
+    () => againstGithub(
+      () => ({ status: 403, headers: {}, body: '{}', json: { message: 'This workflow is already running' } }),
+      () => fn('rerunFailedJobs').run('', 'api', 12),
+    ),
+    /GitHub answered 403: This workflow is already running for \/repos\/acme\/api\/actions\/runs\/12\/rerun-failed-jobs/,
+  );
 });
 
 test('github editPull sends only what was given, and refuses to send nothing', async () => {

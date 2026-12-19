@@ -3,15 +3,15 @@
 GitHub needs no trigger of its own: what an
 installation already has is a webhook trigger, and this plugin is the other
 half — verify the delivery is really GitHub's, then ask back. Search issues
-and code, read a file at a ref, check what a build came to, and leave a
-comment where the conversation is.
+and code, read a file at a ref, check what a build came to and read the
+Actions log that says why, and leave a comment where the conversation is.
 
 The functions serve workflows; the tools front them for agents, so a model
 can work a repository the way a person does — look first, then speak. Calls
 go through the server under `NETWORK_REQUEST`, against a GitHub connection -
 a connection of the kind this plugin declares, holding the API root and a token.
 
-## Twenty functions, eighteen of them tools
+## Thirty-four functions, thirty-two of them tools
 
 Everything except the webhook pair is fronted to agents. `verify` and
 `describe` are a trigger's, not a model's: one is an HMAC check and the other
@@ -51,6 +51,35 @@ All three take GitHub's own search syntax, and all three are scoped to
 | `openCommit(owner, repo, sha)` | One commit whole, the same way: `message`, `author`, `date`, `parents`, counts, `url`, and the changed files with their patches. Takes a ref that names a commit as well as a sha. |
 | `reviews(owner, repo, number)` | Where a pull request stands with its reviewers: `approved`, who approved, who is blocking, who was asked and has not answered, and every review in order. GitHub keeps each review as an event — this resolves them to where each person **stands**. |
 | `buildStatus(owner, repo, ref)` | What the builds say about one commit, combining the two things GitHub keeps apart: the commit **status** and every **check run**, in one answer. `overall` is `failure`, `pending`, `success`, or `none` where nothing has reported; `statuses` and `checks` carry each reporter by name. Takes a sha, branch or tag. |
+
+### GitHub Actions
+
+`buildStatus` says a check is red; these say why. A run is found, its jobs say
+which step failed, and the job's log is read cut down to that step - logs run
+to thousands of lines, and a model handed a whole one reads the noise.
+
+| Function | Answers |
+|---|---|
+| `workflowRuns(owner, repo, branch = "", status = "", event = "", workflow = "", headSha = "", limit = 20)` | The repository's runs, newest first, and `total` - each `id`, `name`, `title`, `branch`, `headSha`, `event`, `status`, `conclusion`, `runNumber`, `runAttempt`, `actor`, `created`, `updated`, `url`. Every filter is optional. `status` takes a status (`queued`, `in_progress`, `completed`) or a conclusion (`failure`, `success`, `cancelled`, `timed_out`…), as GitHub's own filter does. `workflow` is a file name (`ci.yml`), an id, or the workflow's name, which is looked up. `headSha` finds the run of one commit - a PR's `headSha` from `openPull`. |
+| `runJobs(owner, repo, runId, attempt = 0)` | The run's jobs - `id`, `name`, `status`, `conclusion`, `started`, `completed`, `url`, `runAttempt` - each with its `steps` (`number`, `name`, `status`, `conclusion`) and `failedStep`, the first that failed, named on its own. `failed` lists the jobs that failed. `attempt` reads an earlier attempt of a re-run run; `0` is the latest. Up to 100 jobs; `truncated` says when there were more. |
+| `jobLog(owner, repo, jobId, tail = 200, grep = "", context = 3, failedStepOnly = false)` | What one job printed, as `text`: every line under its number in the whole log, as `  12\| text`, GitHub's time stamps taken off. By default the last `tail` lines (`0` for all). `grep` is a JavaScript regular expression, matched case-insensitively: only the lines that match, `context` lines either side, `--` between stretches, and `matched` the count. `failedStepOnly` first cuts the log to the step that failed - from its `##[group]Run …` line, above the first `##[error]`, to the next step's - and names it as `step`; `grep` and `tail` then apply inside it. **Capped at 40,000 characters**: a tail keeps the end, where the failure is, and a grep the first matches; `truncated` and `note` say what was left out and which argument reads it. |
+| `runArtifacts(owner, repo, runId, limit = 30)` | What the run uploaded - `id`, `name`, `size` in bytes, `expired`, `created`, `expires` - and `total`. |
+| `downloadArtifact(owner, repo, artifactId)` | Fetches one as the zip GitHub serves and keeps it in the session: `contentKey` is the key a tool that uploads, attaches or saves a file takes, never the bytes. Where there is no session to keep it in - a workflow step, an MCP call - `contentKey` is empty and `base64` carries the zip. Up to 5 MB, the server's default ceiling on a plugin download; an expired or larger artifact is refused in words before anything is fetched. |
+| `rerunFailedJobs(owner, repo, runId)` | **Writes.** Starts a new attempt of a finished run that re-runs only its failed jobs and those that depend on them - the site's *Re-run failed jobs*. Answers `runId`, the new `runAttempt`, its `status` and `url`. For a job that failed on something that was not the change - a runner lost, a registry timing out; a test failing on its own assertion fails again. |
+
+**Two hosts, not one.** GitHub answers a log or an artifact with a redirect
+to its own storage - `*.blob.core.windows.net` and
+`*.actions.githubusercontent.com` on github.com - so the installation's proxy
+rules must allow those as well as the API root, or `jobLog` and
+`downloadArtifact` are refused while everything else works. The server
+follows the redirect and leaves the token behind at the change of host; the
+storage address is signed and needs none.
+
+**A long log can be longer than the server reads.** A plugin's text answer is
+capped by the server - 2 MB by default, *The largest text answer a plugin's
+request may read* under Admin → Settings → Limits - and the whole log is read
+before it is cut. A job that prints more than that is refused with a sentence
+saying so; raise the limit, or open the job on the site.
 
 ### Copilot agent tasks
 
@@ -214,6 +243,8 @@ no network of its own — the server makes each call on its behalf.
 | Everything that reads | Read on the repositories it should see |
 | `comment`, `reviewComment`, `replyToComment`, `messageAgentTask`, `approve`, `editPull`, `markReadyForReview`, `convertToDraft` | Write on pull requests |
 | `buildStatus` | Read on commit statuses and checks — or, failing that, a `githubClassic` connection with a classic `repo`-scope token |
+| `workflowRuns`, `runJobs`, `jobLog`, `runArtifacts`, `downloadArtifact` | **Actions: read** on a fine-grained token; `repo` (or `public_repo` for public repositories) on a classic one |
+| `rerunFailedJobs` | **Actions: read and write** on a fine-grained token; `repo` on a classic one |
 | The agent-task functions | A **user** token with Copilot access |
 
 ## Three caveats worth knowing before you debug them
@@ -232,7 +263,7 @@ supports and a thing reviewers do.
 
 ## The shapes it exports
 
-Nineteen, so a workflow passes a pull request around rather than a bare map,
+Forty-one, so a workflow passes a pull request around rather than a bare map,
 and a condition reads `.overall` instead of indexing into JSON.
 
 | | |
@@ -240,6 +271,7 @@ and a condition reads `.overall` instead of indexing into JSON.
 | Webhook | `Delivery` |
 | Pull requests and commits | `PullRequest`, `Commit`, `CommitSummary`, `ChangedFile` |
 | Builds | `BuildStatus`, `Reporter` |
+| Actions | `WorkflowRuns`, `WorkflowRun`, `RunJobs`, `Job`, `JobStep`, `JobLog`, `ArtifactList`, `Artifact`, `ArtifactDownload`, `Rerun` |
 | Searches | `PullSearch`, `CodeSearch`, `CommitSearch`, and the `PullMatch`, `CodeMatch`, `CommitMatch` they hold |
 | Listings | `RepoList`, `Repo`, `FileList`, `FileHistory` |
 | Writing and agents | `Comment`, `PullComments`, `ReviewThread`, `ThreadComment`, `PullText`, `DraftState`, `AgentTask` |
@@ -265,7 +297,9 @@ which check failed and what it said, and then either fixing it or handing it to
 Copilot with `messageAgentTask` on that same pull request. Never
 `createAgentTask` for a fix: that opens a second draft PR, and then the red one
 is still red. On green, a Copilot draft that a review finds nothing wrong with
-is taken out of draft. It pins its id, because an agent node watching a PR
+is taken out of draft. Where the red check is an Actions run, it reads the
+failed step's log with `runJobs` and `jobLog` before deciding anything, and
+re-runs only a failure that was not the change. It pins its id, because an agent node watching a PR
 names it.
 
 All three are granted like any other skill catalog; nothing is automatic.
