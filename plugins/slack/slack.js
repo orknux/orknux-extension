@@ -1421,6 +1421,7 @@ const NEEDS = [
   { name: 'remoteFile', grants: ['SLACK_UPLOAD_FILE'], bot: [['remote_files:write'], ['remote_files:share']] },
   { name: 'listAttachments', grants: ['SLACK_WEB_API_READ'], bot: [['files:read'], HISTORY] },
   { name: 'readAttachment', grants: ['SLACK_WEB_API_READ'], bot: [['files:read']] },
+  { name: 'threadLinks', grants: ['PLUGIN_STORE'] },
 ];
 
 /** A scope group as a person would ask for it: one scope, or "one of" several. */
@@ -1464,6 +1465,275 @@ function through(call, asked, configured) {
   );
   return call(configured);
 }
+
+/*
+ * Linked threads.
+ *
+ * An agent asked in one thread often carries the question to another - asks a
+ * team in its channel, tells a customer's thread what was decided. Each is a
+ * conversation of its own, and the next person in either has no way to know
+ * the other exists. So when `post` goes from the thread the agent is answering
+ * in to a different one, the link is kept, on both sides: in the plugin's own
+ * store (PLUGIN_STORE), one key per thread, `thread:<channel>:<threadTs>`,
+ * holding the threads it was relayed to and from. `threadLinks` reads them.
+ *
+ * Where the agent is answering in comes from the server
+ * (`orknux.session.origin()`), never from the model, so a link cannot be
+ * invented; a post made outside a Slack conversation links nothing. Keeping a
+ * link never fails a post: the message went, and that is what was asked.
+ */
+const LINK_PREFIX = 'thread:';
+const MOST_LINKS = 50;
+const EXCERPT = 200;
+
+function threadKey(channel, threadTs) {
+  return `${LINK_PREFIX}${channel}:${threadTs}`;
+}
+
+/** The Slack thread the agent is answering in, or null. */
+function originThread() {
+  const from = orknux.session && typeof orknux.session.origin === 'function' ? orknux.session.origin() : null;
+  if (from === null || typeof from !== 'object' || from.source !== 'slack') return null;
+  if (typeof from.channel !== 'string' || typeof from.threadTs !== 'string' || from.threadTs === '') return null;
+  return {
+    connection: from.connection === null || from.connection === undefined ? null : String(from.connection),
+    channel: from.channel,
+    threadTs: from.threadTs,
+    user: typeof from.user === 'string' ? from.user : null,
+  };
+}
+
+/** Adds [link] to the list kept for [thread], newest first, once per thread and direction. */
+function addLink(thread, link) {
+  const key = threadKey(thread.channel, thread.threadTs);
+  const held = orknux.store.get(key);
+  const links = Array.isArray(held && held.links) ? held.links : [];
+  const kept = links.filter((one) => !(one.channel === link.channel && one.threadTs === link.threadTs && one.direction === link.direction));
+  return orknux.store.put(key, { links: [link, ...kept].slice(0, MOST_LINKS) });
+}
+
+/**
+ * Keeps the link between the thread the agent answers in and the one it just
+ * posted to - [channel], in [threadTs] or as a new message [ts] that starts a
+ * thread. Nothing where the two are the same thread, or there is no origin.
+ */
+function linkFromOrigin(channel, threadTs, ts, said) {
+  try {
+    const from = originThread();
+    if (from === null) return null;
+    const to = { channel, threadTs: threadTs || ts };
+    if (!to.threadTs || (to.channel === from.channel && to.threadTs === from.threadTs)) return null;
+    const at = new Date().toISOString();
+    const excerpt = String(said || '').slice(0, EXCERPT);
+    const by = from.user ? { user: from.user } : {};
+    const sent = addLink(from, { direction: 'sent-to', channel: to.channel, threadTs: to.threadTs, connection: from.connection, at, excerpt, ...by });
+    if (sent && sent.error !== undefined) {
+      orknux.log.info(`the link to ${to.channel} ${to.threadTs} was not kept: ${sent.error}`);
+      return null;
+    }
+    addLink(to, { direction: 'received-from', channel: from.channel, threadTs: from.threadTs, connection: from.connection, at, excerpt, ...by });
+    return to;
+  } catch (failure) {
+    orknux.log.info(`a thread link was not kept: ${failure && failure.message ? failure.message : failure}`);
+    return null;
+  }
+}
+
+/** How many channels and people one look at the Thread Links page names before it leaves ids as they are. */
+const PAGE_NAMED = 40;
+
+/**
+ * Every link one workspace keeps, once per pair: read from the side that sent,
+ * since each link is kept on both. With channel names and the asker's name
+ * where Slack answers them, and permalinks; a lookup that fails leaves the id.
+ */
+function linkedThreads(settings) {
+  const listed = orknux.store.list(LINK_PREFIX, 500);
+  if (listed.error !== undefined) throw new Error(ungranted('PLUGIN_STORE', 'keep links between threads'));
+  const pairs = [];
+  for (const entry of listed.entries || []) {
+    const [channel, threadTs] = String(entry.key).slice(LINK_PREFIX.length).split(':');
+    const links = Array.isArray(entry.value && entry.value.links) ? entry.value.links : [];
+    for (const one of links) {
+      if (one.direction !== 'sent-to') continue;
+      pairs.push({
+        from: { channel, threadTs },
+        to: { channel: one.channel, threadTs: one.threadTs },
+        at: one.at || '',
+        excerpt: one.excerpt || '',
+        user: one.user || null,
+      });
+    }
+  }
+  pairs.sort((a, b) => String(b.at).localeCompare(String(a.at)));
+  let site = null;
+  const channels = new Map();
+  const people = new Map();
+  const slackReachable = settings && settings.slack;
+  if (pairs.length > 0 && slackReachable) {
+    try {
+      site = workspaceUrl(settings);
+    } catch (ignored) {
+      site = null;
+    }
+  }
+  const channelName = (id) => {
+    if (!slackReachable || channels.has(id)) return channels.get(id) || null;
+    if (channels.size >= PAGE_NAMED) return null;
+    let name = null;
+    try {
+      const info = readSlack(settings, 'conversations.info', { channel: id });
+      const held = at(info, 'channel');
+      name = held && typeof held.name === 'string' ? held.name : null;
+    } catch (ignored) {
+      name = null;
+    }
+    channels.set(id, name);
+    return name;
+  };
+  const personName = (id) => {
+    if (!id || !slackReachable) return null;
+    if (people.has(id)) return people.get(id);
+    if (people.size >= PAGE_NAMED) return null;
+    let name = null;
+    try {
+      const info = readSlack(settings, 'users.info', { user: id });
+      const held = at(info, 'user');
+      name = held ? (held.real_name || held.name || null) : null;
+    } catch (ignored) {
+      name = null;
+    }
+    people.set(id, name);
+    return name;
+  };
+  const thread = (one) => ({
+    channel: one.channel,
+    channelName: channelName(one.channel),
+    threadTs: one.threadTs,
+    permalink: site ? `${site}/archives/${one.channel}/p${String(one.threadTs).replace('.', '')}` : '',
+  });
+  return pairs.map((one) => ({
+    from: thread(one.from),
+    to: thread(one.to),
+    at: one.at,
+    excerpt: one.excerpt,
+    user: one.user,
+    userName: personName(one.user),
+  }));
+}
+
+/*
+ * Admin → Thread Links: every pair of linked threads, in every workspace or
+ * one. The page belongs to no workspace, and the links are kept in each, so
+ * it asks the server's list of workspaces (its context) one at a time and
+ * names the workspace in each call. Drawn with the DOM rather than markup
+ * built from strings, so a channel name or an excerpt is only ever text.
+ */
+const THREAD_LINKS_PAGE = `
+<style>
+  .section{border:1px solid var(--color-border);border-radius:8px;padding:20px 24px;margin:0 0 16px;background:var(--color-surface-raised)}
+  .toolbar{display:flex;flex-wrap:wrap;gap:12px;align-items:flex-end;margin:0 0 16px}
+  .toolbar .field{margin:0;min-width:220px;flex:0 1 280px}
+  .toolbar .grow{flex:1 1 240px}
+  .count{margin:0 0 12px;color:var(--color-text-secondary);font-size:13px}
+  .empty{margin:8px 0;color:var(--color-text-secondary)}
+  table{table-layout:fixed}
+  th,td{padding:10px 12px;vertical-align:top}
+  th:first-child,td:first-child{padding-left:0}
+  th:last-child,td:last-child{padding-right:0}
+  tr:last-child td{border-bottom:0}
+  .thread a,.thread span.name{font-weight:500;color:var(--color-text-primary);text-decoration:none}
+  .thread a:hover{text-decoration:underline}
+  .thread .ts{display:block;font:12px var(--font-mono);color:var(--color-text-muted);margin-top:2px}
+  .arrow{color:var(--color-text-muted);text-align:center}
+  .said{color:var(--color-text-body);overflow-wrap:anywhere}
+  .meta{display:block;font-size:12px;color:var(--color-text-secondary);margin-top:4px}
+  .ws{display:inline-block;padding:1px 8px;border:1px solid var(--color-border);border-radius:999px;font-size:12px;color:var(--color-text-secondary);white-space:nowrap}
+  .trouble{margin:0 0 8px;color:var(--color-danger);font-size:13px}
+</style>
+<div class="section">
+  <div class="toolbar">
+    <div class="field">
+      <label for="workspace">Workspace</label>
+      <select id="workspace" data-thread-links-workspace><option value="">All workspaces</option></select>
+    </div>
+    <div class="field grow">
+      <label for="search">Search</label>
+      <input id="search" type="search" placeholder="Channel, person or words" data-thread-links-search>
+    </div>
+  </div>
+  <div id="trouble"></div>
+  <p class="count" id="count">Reading the links…</p>
+  <table id="table" hidden>
+    <colgroup><col style="width:22%"><col style="width:32px"><col style="width:22%"><col><col style="width:16%"></colgroup>
+    <thead><tr><th>From</th><th></th><th>To</th><th>What was posted</th><th>Workspace</th></tr></thead>
+    <tbody id="rows" data-thread-links-rows></tbody>
+  </table>
+  <p class="empty" id="empty" hidden data-thread-links-empty></p>
+</div>
+<script>
+(function(){
+  var workspaces = __WORKSPACES__;
+  var all = [];
+  var $ = function(id){ return document.getElementById(id); };
+  function el(tag, cls, text){ var e = document.createElement(tag); if (cls) e.className = cls; if (text !== undefined && text !== null) e.textContent = text; return e; }
+  function when(iso){ var d = new Date(iso); return isNaN(d) ? '' : d.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' }); }
+  function thread(t){
+    var cell = el('td', 'thread');
+    var label = t.channelName ? '#' + t.channelName : t.channel;
+    if (t.permalink) { var a = el('a', null, label); a.href = t.permalink; a.target = '_blank'; a.rel = 'noopener'; cell.appendChild(a); }
+    else cell.appendChild(el('span', 'name', label));
+    cell.appendChild(el('span', 'ts', t.threadTs));
+    return cell;
+  }
+  function draw(){
+    var chosen = $('workspace').value;
+    var words = $('search').value.trim().toLowerCase();
+    var shown = all.filter(function(one){
+      if (chosen && String(one.workspaceId) !== chosen) return false;
+      if (!words) return true;
+      return [one.from.channelName, one.from.channel, one.to.channelName, one.to.channel, one.excerpt, one.userName, one.user, one.workspaceName]
+        .some(function(v){ return v && String(v).toLowerCase().indexOf(words) >= 0; });
+    });
+    var rows = $('rows'); rows.textContent = '';
+    shown.forEach(function(one){
+      var tr = el('tr'); tr.setAttribute('data-thread-link', '');
+      tr.appendChild(thread(one.from));
+      tr.appendChild(el('td', 'arrow', '→'));
+      tr.appendChild(thread(one.to));
+      var said = el('td', 'said', one.excerpt || '');
+      said.appendChild(el('span', 'meta', [when(one.at), one.userName || one.user ? 'asked by ' + (one.userName || one.user) : ''].filter(Boolean).join(' · ')));
+      tr.appendChild(said);
+      var ws = el('td'); ws.appendChild(el('span', 'ws', one.workspaceName)); tr.appendChild(ws);
+      rows.appendChild(tr);
+    });
+    $('table').hidden = shown.length === 0;
+    $('empty').hidden = shown.length > 0;
+    $('empty').textContent = all.length === 0
+      ? 'No threads are linked yet. A link is kept when an agent posts from the Slack thread it is answering in into a different thread.'
+      : 'No linked threads match.';
+    $('count').textContent = shown.length === all.length
+      ? all.length + (all.length === 1 ? ' linked pair of threads' : ' linked pairs of threads')
+      : shown.length + ' of ' + all.length + ' linked pairs of threads';
+  }
+  $('workspace').addEventListener('change', draw);
+  $('search').addEventListener('input', draw);
+  Promise.all(workspaces.map(function(w){
+    return orknux.call('links', { workspaceId: w.id }).then(function(answer){
+      (answer && answer.links || []).forEach(function(one){ one.workspaceId = w.id; one.workspaceName = w.name; all.push(one); });
+      return answer && answer.links ? answer.links.length : 0;
+    }, function(failure){
+      $('trouble').appendChild(el('p', 'trouble', w.name + ': ' + (failure && failure.message ? failure.message : failure)));
+      return 0;
+    });
+  })).then(function(counts){
+    workspaces.forEach(function(w, i){ if (counts[i] > 0) { var o = el('option', null, w.name); o.value = String(w.id); $('workspace').appendChild(o); } });
+    all.sort(function(a, b){ return String(b.at).localeCompare(String(a.at)); });
+    draw();
+  });
+})();
+</script>
+`;
 
 /*
  * The "Slack agent" template: a workflow that answers whoever mentions the
@@ -2039,6 +2309,8 @@ export default class Slack extends OrknuxPlugin {
       'SLACK_WEB_API_READ',
       // For uploadFromUrl's fetch of the file it copies, and nothing else.
       'NETWORK_REQUEST',
+      // The links between threads post keeps, and threadLinks reads: this plugin's own data, in each workspace.
+      'PLUGIN_STORE',
     ];
   }
 
@@ -2377,6 +2649,29 @@ export default class Slack extends OrknuxPlugin {
       }),
 
       new OrknuxObject({
+        name: 'ThreadLink',
+        description: 'A Slack thread linked to another: posted to from it, or posting into it.',
+        properties: [
+          { name: 'direction', kind: 'string', description: 'sent-to: an agent posted from the thread into this one; received-from: this one posted into it.' },
+          { name: 'channel', kind: 'string', description: 'The linked thread\'s channel id.' },
+          { name: 'threadTs', kind: 'string', description: 'The linked thread\'s ts: what readThread and post take.' },
+          { name: 'at', kind: 'string', description: 'When the post that linked them was made.' },
+          { name: 'excerpt', kind: 'string', description: 'The first words of what was posted.' },
+          { name: 'permalink', kind: 'string', description: 'A link to open the thread in Slack; empty where it could not be built.' },
+        ],
+      }),
+
+      new OrknuxObject({
+        name: 'ThreadLinks',
+        description: 'One Slack thread, and the threads linked to it.',
+        properties: [
+          { name: 'channel', kind: 'string', description: 'The thread asked about.' },
+          { name: 'threadTs', kind: 'string', description: 'Its ts.' },
+          { name: 'links', kind: 'array', of: 'ThreadLink', description: 'Newest first.' },
+        ],
+      }),
+
+      new OrknuxObject({
         name: 'Posted',
         description: 'A message that was posted.',
         properties: [
@@ -2476,6 +2771,26 @@ export default class Slack extends OrknuxPlugin {
    * none is discoverable from a function signature, and getting them wrong is
    * visible to everybody in the channel rather than only in a log.
    */
+  pages() {
+    return [
+      {
+        name: 'threadLinks',
+        title: 'Thread Links',
+        description: 'Slack threads an agent carried a question between: posted from one thread into another, in every workspace.',
+        perspective: 'Admin',
+        // The workspaces go in as JSON text; `<` is escaped so a name cannot close the script it sits in.
+        render: (context) => THREAD_LINKS_PAGE.replace('__WORKSPACES__', () => JSON.stringify((context && context.workspaces) || []).replace(/</g, '\\u003c')),
+        handle: (call, context) => {
+          if (call.action === 'links') {
+            const settings = (context && context.settings) || this.settings || {};
+            return { links: linkedThreads(settings) };
+          }
+          throw new Error('the page asked for ' + call.action + ', which it does not have');
+        },
+      },
+    ];
+  }
+
   skills() {
     return [
       new OrknuxSkill({
@@ -2977,6 +3292,41 @@ Where the person who asked really has to know, **react** to their message
 instead — \`slack_react\` with a checkmark. It shows on their own message and
 it notifies nobody else.`,
       }),
+      new OrknuxSkill({
+        id: 'linked-slack-threads',
+        name: 'Linked Slack threads',
+        description: 'Threads you carried a question between, and how to find your way back.',
+        content: `# Linked Slack threads
+
+When you post from the thread you are answering in into a **different**
+thread - asking a team in its channel, telling another thread what was
+decided - the two threads are linked, on both sides, by \`slack_post\`
+itself. Nothing to do to make a link; it is kept for you.
+
+\`slack_threadLinks\` reads them: with no channel and threadTs, for the thread
+you are in now. Each link says which way it went - **sent-to** (this thread
+posted into that one) or **received-from** (that one posted into this) -
+when, the first words of what was posted, and a permalink.
+
+## When to look
+
+- **Before answering a thread that is waiting on something.** "Any news?",
+  "what did the infra team say?", "is this done?" - read the threads it was
+  relayed to (\`slack_readThread\` on each sent-to link) before you answer
+  from memory or ask again.
+- **When you are in a thread you were posted into** (a received-from link)
+  and you have the answer: the person who asked is in the other thread. Post
+  the answer there too, so it reaches them, and keep it to what they need.
+- **Before relaying something again.** If a link already goes to that
+  team's thread, add to it with its threadTs rather than starting another.
+
+## What it is not
+
+Only posts made with \`slack_post\` from inside a Slack conversation are
+linked. A thread somebody else connected by hand, or a message posted from a
+workflow that did not start in Slack, has no link - an empty list means no
+link was kept, not that the threads are unrelated.`,
+      }),
     ];
   }
 
@@ -3262,6 +3612,7 @@ it notifies nobody else.`,
         },
       }),
       new OrknuxFunctionTool({ function: 'toSlack' }),
+      slackTool(fn('threadLinks')),
       slackTool(fn('react')),
       slackTool(fn('permissions')),
       slackTool(fn('search')),
@@ -4010,7 +4361,57 @@ it notifies nobody else.`,
             throw new Error(`could not post the message: ${posted.error}`);
           }
           const hung = files.map((one) => hang(this.settings, one, channel, threadTs || '', connection));
+          // Posted from one thread into another: the two are linked, on both sides.
+          linkFromOrigin(posted.channel || channel, threadTs || '', posted.ts, text);
           return hung.length === 0 ? posted : { ...posted, files: hung };
+        },
+      }),
+
+      new OrknuxFunction({
+        name: 'threadLinks',
+        description:
+          'The Slack threads linked to one thread: the ones an agent posted to from it ("sent-to") and the ' +
+          'ones that posted into it ("received-from"), newest first, each with its channel, threadTs, when, ' +
+          'the first words of what was posted, and a link to open it. A link is kept by post whenever an agent ' +
+          'posts from the thread it is answering in into a different one. Leave channel and threadTs empty for ' +
+          'the thread this conversation is in. Pass the connection the event came in on, or an empty string to ' +
+          'use the configured one.',
+        params: [
+          { name: 'connection', type: 'string' },
+          { name: 'channel', type: 'string' },
+          { name: 'threadTs', type: 'string' },
+        ],
+        returnType: 'ThreadLinks',
+        run: (connection, channel, threadTs) => {
+          const here = channel && threadTs ? { channel, threadTs } : originThread();
+          if (here === null) {
+            throw new Error('say which thread: channel and threadTs - this conversation did not start in a Slack thread');
+          }
+          if (orknux.store.list(LINK_PREFIX, 1).error !== undefined) {
+            throw new Error(ungranted('PLUGIN_STORE', 'keep links between threads'));
+          }
+          const held = orknux.store.get(threadKey(here.channel, here.threadTs));
+          const links = Array.isArray(held && held.links) ? held.links : [];
+          let site = null;
+          if (links.length > 0) {
+            try {
+              site = workspaceUrl(this.settings);
+            } catch (ignored) {
+              site = null;
+            }
+          }
+          return {
+            channel: here.channel,
+            threadTs: here.threadTs,
+            links: links.map((one) => ({
+              direction: one.direction,
+              channel: one.channel,
+              threadTs: one.threadTs,
+              at: one.at,
+              excerpt: one.excerpt || '',
+              permalink: site ? `${site}/archives/${one.channel}/p${String(one.threadTs).replace('.', '')}` : '',
+            })),
+          };
         },
       }),
 

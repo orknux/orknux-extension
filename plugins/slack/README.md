@@ -11,7 +11,7 @@ None of it touches a token. A plugin has no network, so every call asks the
 connection the workspace pointed it at. The tokens are the connection's own —
 its **Bot Token** and **User Token** fields — and the plugin never sees either.
 
-## Nineteen functions, eighteen of them tools
+## Twenty functions, nineteen of them tools
 
 Everything except `isFirstReply` is fronted to agents as a tool. That one is a
 workflow's gate, written to be a condition — a model reading a thread has
@@ -421,7 +421,8 @@ No permissions. Ten Slack capabilities: `SLACK_READ_THREAD`,
 `SLACK_UPLOAD_FILE` for every upload and remote file - `post`'s file
 attachments included - and `SLACK_WEB_API_READ` for the readers: `findChannels`,
 `listThreads`, `findUsers`, `findRecent`, the permalinks they build, and
-`listAttachments` and `readAttachment`. That last one is a fixed list of
+`listAttachments` and `readAttachment`. And `PLUGIN_STORE`, the plugin's own
+data in each workspace, for the links between threads. That last Slack one is a fixed list of
 Slack's own read methods rather than one call, and the server refuses any
 method on it that writes. Each is the server calling Slack for the plugin, with
 the connection's own token; the plugin never sees one.
@@ -503,7 +504,31 @@ not read the thread" and "this is not the first reply" are different facts, and
 a workflow treating them alike would silently stop firing the day a scope was
 revoked.
 
-## The four skills it brings
+## Linked threads
+
+When an agent posts from the thread it is answering in into a different one -
+asking a team in its channel, telling another thread what was decided - `post`
+links the two threads, on both sides. `threadLinks` lists a thread's links
+(the one the conversation is in, when no channel and threadTs are given):
+each says whether it was **sent-to** or **received-from**, when, the first
+words of what was posted, and a permalink. The skill *Linked Slack threads*
+tells an agent when to look - before answering "any news?", and to carry an
+answer back to the thread that asked.
+
+Which thread the agent is answering in comes from the server
+(`orknux.session.origin()`, Orknux 1.6.2 and later), never from the model, so a
+link cannot be made up. The links are kept in the plugin's own store,
+`PLUGIN_STORE`, one space per workspace; without that grant posts still go,
+and `threadLinks` says what to accept. Keeping a link never fails a post.
+
+Administrators see every link on **Admin → Thread Links**: one row per pair of
+threads - from, to, the first words of what was posted, who asked and when -
+with channel and person names and links into Slack where the workspace's Slack
+connection answers them. A filter narrows it to one workspace and a search box
+to a channel, a person or words. It needs Orknux 1.6.2 or later, which lets an
+Admin page read a plugin's data in each workspace.
+
+## The five skills it brings
 
 The page a workspace marks *Always* is the first one, and it is 5 KB rather
 than the 16 KB it used to be: the half about files was loaded into every
