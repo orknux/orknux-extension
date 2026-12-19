@@ -967,6 +967,7 @@ test('the slack plugin declares what the server would accept', async () => {
     'SLACK_UPLOAD_FILE',
     'SLACK_WEB_API_READ',
     'NETWORK_REQUEST',
+    'PLUGIN_STORE',
   ]);
   assert.deepEqual(
     inspected.functions.map((declared) => declared.name),
@@ -980,6 +981,7 @@ test('the slack plugin declares what the server would accept', async () => {
       'channelMembers',
       'readThread',
       'post',
+      'threadLinks',
       'toSlack',
       'react',
       'permissions',
@@ -1014,6 +1016,7 @@ test('the slack plugin declares what the server would accept', async () => {
       'readThread',
       'post',
       'toSlack',
+      'threadLinks',
       'react',
       'permissions',
       'search',
@@ -1084,7 +1087,7 @@ test('the slack plugin declares what the server would accept', async () => {
      * optional, so the server can show a model which Slacks it holds; the
      * function behind keeps its text connection first for workflows.
      */
-    if (['readMessage', 'whoIs', 'mention', 'readThread', 'react', 'permissions', 'search'].includes(declared.name)) {
+    if (['readMessage', 'whoIs', 'mention', 'readThread', 'react', 'permissions', 'search', 'threadLinks'].includes(declared.name)) {
       assert.equal(declared.proxyOf, null, `the agents' ${declared.name} is its own tool`);
       const behind = inspected.functions.find((one) => one.name === declared.name);
       const last = declared.params.at(-1);
@@ -10361,6 +10364,161 @@ test("grafana's webhook takes a Grafana's signature or its bearer token, and rea
   const [alert] = described.alerts;
   assert.deepEqual([alert.name, alert.state, alert.endsAt, alert.dashboardUid, alert.panelId, alert.value], ['HighLatency', 'firing', null, 'api-uid', 2, "[ var='A' value=2.7 ]"]);
   assert.deepEqual(alert.values, { A: 2.7 });
+});
+
+/* ------------------------------------------------------ slack thread links */
+
+/**
+ * A post from the thread an agent answers in into another thread links the
+ * two, on both sides, in the plugin's own store - and threadLinks reads them,
+ * for the thread this conversation is in or one named. A post into the same
+ * thread, or made outside a Slack conversation, links nothing; and a store
+ * that is not granted never fails the post.
+ */
+test('slack links the threads post carries a message between, and threadLinks reads them', async () => {
+  const url = new URL(`../../plugins/slack/slack.js`, import.meta.url);
+  const { default: Slack } = await import(url.href);
+  const plugin = Object.create(Slack.prototype);
+  Object.defineProperty(plugin, 'settings', { value: Object.freeze({ slack: { id: 7, type: 'SLACK' } }) });
+  const post = plugin.functions().find((one) => one.name === 'post').run;
+  const links = plugin.functions().find((one) => one.name === 'threadLinks').run;
+
+  const held = new Map();
+  let origin = { source: 'slack', connection: 7, channel: 'CASK', threadTs: '100.1', user: 'U1', direct: false };
+  let granted = true;
+  const saved = { slack: globalThis.orknux.slack, session: globalThis.orknux.session, store: globalThis.orknux.store };
+  globalThis.orknux.slack = {
+    post: (connection, channel, text, threadTs) => ({ channel, ts: threadTs ? '300.3' : '200.2' }),
+    api: () => ({ json: { ok: true, url: 'https://team.slack.com/' } }),
+  };
+  globalThis.orknux.session = { ...saved.session, origin: () => origin };
+  globalThis.orknux.store = {
+    get: (key) => (granted && held.has(key) ? JSON.parse(held.get(key)) : null),
+    put: (key, value) => (granted ? (held.set(key, JSON.stringify(value)), { ok: true }) : { error: 'this plugin was not granted PLUGIN_STORE' }),
+    delete: (key) => (held.delete(key), { ok: true }),
+    list: (prefix) => (granted ? { entries: [...held.keys()].filter((k) => k.startsWith(prefix)).map((key) => ({ key, value: JSON.parse(held.get(key)) })) } : { error: 'not granted' }),
+  };
+  try {
+    // From the asking thread into the infra team's channel, as a new message: that message starts the linked thread.
+    post('', 'CINFRA', 'Can somebody look at the failing deploy?', '', []);
+    const asked = links('', '', '');
+    assert.equal(asked.channel, 'CASK');
+    assert.equal(asked.links.length, 1);
+    assert.deepEqual(
+      { direction: asked.links[0].direction, channel: asked.links[0].channel, threadTs: asked.links[0].threadTs },
+      { direction: 'sent-to', channel: 'CINFRA', threadTs: '200.2' },
+    );
+    assert.equal(asked.links[0].permalink, 'https://team.slack.com/archives/CINFRA/p2002');
+    assert.match(asked.links[0].excerpt, /failing deploy/);
+
+    // The other side knows where it came from.
+    const other = links('', 'CINFRA', '200.2');
+    assert.equal(other.links[0].direction, 'received-from');
+    assert.equal(other.links[0].threadTs, '100.1');
+
+    // Posting into its own thread links nothing; posting into the linked thread again replaces its link, not doubles it.
+    post('', 'CASK', 'Asked infra.', '100.1', []);
+    post('', 'CINFRA', 'More detail.', '200.2', []);
+    const again = links('', '', '');
+    assert.equal(again.links.length, 1, 'one link per thread and direction');
+    assert.match(again.links[0].excerpt, /More detail/, 'the newest post is the one it shows');
+
+    // Outside a Slack conversation nothing is linked, and threadLinks asks which thread.
+    origin = null;
+    const before = held.size;
+    post('', 'COTHER', 'From a schedule.', '', []);
+    assert.equal(held.size, before);
+    assert.throws(() => links('', '', ''), /say which thread/);
+
+    // Without PLUGIN_STORE the post still goes, and threadLinks says what to accept.
+    granted = false;
+    origin = { source: 'slack', connection: 7, channel: 'CASK', threadTs: '100.1', user: 'U1', direct: false };
+    assert.equal(post('', 'CNEW', 'Still posted.', '', []).ts, '200.2');
+    assert.throws(() => links('', '', ''), /PLUGIN_STORE/);
+  } finally {
+    globalThis.orknux.slack = saved.slack;
+    globalThis.orknux.session = saved.session;
+    globalThis.orknux.store = saved.store;
+  }
+});
+
+test('the slack plugin draws an Admin page of linked threads, one pair per row, named and narrowed by workspace', async () => {
+  const url = new URL(`../../plugins/slack/slack.js`, import.meta.url);
+  const { default: Slack } = await import(url.href);
+  const plugin = Object.create(Slack.prototype);
+  Object.defineProperty(plugin, 'settings', { value: Object.freeze({}) });
+  const page = plugin.pages().find((one) => one.name === 'threadLinks');
+  assert.ok(page, 'the page is declared');
+  assert.equal(page.perspective, 'Admin');
+  assert.equal(page.title, 'Thread Links');
+
+  // The workspaces arrive as data, escaped so a name cannot end the script it sits in.
+  const html = page.render({ workspaceId: null, perspective: 'Admin', page: 'threadLinks', settings: {}, workspaces: [{ id: 1, name: 'Ops</script><b>' }, { id: 2, name: 'Sales' }] });
+  assert.match(html, /data-thread-links-workspace/);
+  assert.match(html, /All workspaces/);
+  assert.ok(!html.includes('Ops</script>'), 'a workspace name cannot close the script');
+  assert.match(html, /Ops\\u003c\/script>/);
+  assert.match(html, /orknux\.call\('links', \{ workspaceId: w\.id \}\)/, 'it asks each workspace by naming it');
+
+  // One workspace's store: a link kept on both sides reads as one pair, from the side that sent.
+  const stores = {
+    1: new Map([
+      ['thread:CASK:100.1', { links: [{ direction: 'sent-to', channel: 'CINFRA', threadTs: '200.2', at: '2026-12-18T10:00:00Z', excerpt: 'Deploy is failing', user: 'U1' }] }],
+      ['thread:CINFRA:200.2', { links: [{ direction: 'received-from', channel: 'CASK', threadTs: '100.1', at: '2026-12-18T10:00:00Z', excerpt: 'Deploy is failing', user: 'U1' }] }],
+    ]),
+    2: new Map(),
+  };
+  let on = 1;
+  const saved = { slack: globalThis.orknux.slack, store: globalThis.orknux.store };
+  globalThis.orknux.store = {
+    list: (prefix) => ({ entries: [...stores[on].entries()].filter(([k]) => k.startsWith(prefix)).map(([key, value]) => ({ key, value })) }),
+    get: () => null, put: () => ({ ok: true }), delete: () => ({ ok: true }),
+  };
+  globalThis.orknux.slack = {
+    api: (connection, method, args) => {
+      if (method === 'auth.test') return { json: { ok: true, url: 'https://team.slack.com/' } };
+      if (method === 'conversations.info') return { json: { ok: true, channel: { name: args.channel === 'CASK' ? 'ask-it' : 'infra' } } };
+      if (method === 'users.info') return { json: { ok: true, user: { real_name: 'Ada' } } };
+      return { json: { ok: false, error: 'unknown_method' } };
+    },
+  };
+  try {
+    const settings = { slack: { id: 7, type: 'SLACK' } };
+    const read = page.handle.call(plugin, { action: 'links', data: { workspaceId: 1 } }, { workspaceId: 1, perspective: 'Admin', page: 'threadLinks', settings });
+    assert.equal(read.links.length, 1, 'one pair, not one row per side');
+    const [pair] = read.links;
+    assert.deepEqual([pair.from.channel, pair.from.channelName, pair.to.channel, pair.to.channelName], ['CASK', 'ask-it', 'CINFRA', 'infra']);
+    assert.equal(pair.to.permalink, 'https://team.slack.com/archives/CINFRA/p2002');
+    assert.equal(pair.userName, 'Ada');
+    assert.match(pair.excerpt, /Deploy/);
+
+    // Another workspace keeps its own links: none here.
+    on = 2;
+    assert.deepEqual(page.handle.call(plugin, { action: 'links', data: { workspaceId: 2 } }, { workspaceId: 2, perspective: 'Admin', page: 'threadLinks', settings }).links, []);
+
+    // Without a Slack connection configured, the pair is still listed, by ids and without links.
+    on = 1;
+    const bare = page.handle.call(plugin, { action: 'links', data: { workspaceId: 1 } }, { workspaceId: 1, perspective: 'Admin', page: 'threadLinks', settings: {} });
+    assert.equal(bare.links[0].from.channelName, null);
+    assert.equal(bare.links[0].to.permalink, '');
+
+    assert.throws(() => page.handle.call(plugin, { action: 'nothing', data: null }, { settings }), /does not have/);
+  } finally {
+    globalThis.orknux.slack = saved.slack;
+    globalThis.orknux.store = saved.store;
+  }
+});
+
+test('the slack plugin asks for PLUGIN_STORE, offers threadLinks to agents, and teaches when to use it', async () => {
+  const url = new URL(`../../plugins/slack/slack.js`, import.meta.url);
+  const { default: Slack } = await import(url.href);
+  const plugin = new Slack();
+  assert.ok(plugin.capabilities().includes('PLUGIN_STORE'));
+  assert.ok(plugin.tools().some((one) => one.name === 'threadLinks'));
+  const skill = plugin.skills().find((one) => one.id === 'linked-slack-threads');
+  assert.ok(skill, 'the skill is declared');
+  assert.match(skill.content, /slack_threadLinks/);
+  assert.match(skill.content, /When to look/);
 });
 
 test('grafana searchDashboards finds a dashboard by its uid or link, which Grafana\'s own search does not match', async () => {

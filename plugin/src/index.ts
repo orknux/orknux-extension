@@ -139,6 +139,7 @@ export type {
   OrknuxSkillDeclaration,
   OrknuxSkillInstance,
   OrknuxStorePut,
+  OrknuxSessionOrigin,
   OrknuxToolDeclaration,
   OrknuxToolInstance,
   OrknuxTypeBase,

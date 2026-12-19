@@ -419,4 +419,5 @@ export const CAPABILITIES = [
   'KAFKA_READ_METADATA',
   'KAFKA_PRODUCE',
   'MAIL_SEND',
+  'PLUGIN_STORE',
 ] as const;

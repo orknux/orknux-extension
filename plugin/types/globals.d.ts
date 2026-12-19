@@ -53,7 +53,8 @@ type OrknuxCapability =
   | 'RENDER_PDF'
   | 'KAFKA_READ_METADATA'
   | 'KAFKA_PRODUCE'
-  | 'MAIL_SEND';
+  | 'MAIL_SEND'
+  | 'PLUGIN_STORE';
 
 /** One mail, as `orknux.mail.send` takes it. */
 type OrknuxMailMessage = {
@@ -363,6 +364,20 @@ type OrknuxPdfHtml =
 type OrknuxDrawnPng =
   | { base64: string; bytes: number; error?: undefined }
   | { error: string; base64?: undefined; bytes?: undefined };
+
+/** Where a conversation came from: `orknux.session.origin()`. */
+interface OrknuxSessionOrigin {
+  source: 'slack';
+  /** The Slack connection it arrived on, by id - what `orknux.slack.*` takes. */
+  connection: number | null;
+  channel: string;
+  /** The thread it answers in; a reply posted there lands in the conversation. */
+  threadTs: string | null;
+  /** The Slack user who wrote the message being answered. */
+  user: string;
+  /** Whether it is a one-to-one direct message with the bot. */
+  direct: boolean;
+}
 
 /** What `orknux.session.store.put` answered: stored, or refused in a sentence. */
 type OrknuxStorePut = { ok: true; error?: undefined } | { error: string; ok?: undefined };
@@ -787,6 +802,34 @@ declare const orknux: {
        */
       kind(key: string): OrknuxStoredKind | null;
     };
+
+    /**
+     * Where this conversation came from, as far as anything can answer back
+     * to it: for one a Slack message started, the connection, channel and
+     * thread it answers in, the Slack user who wrote, and whether it is a
+     * direct message with the bot. Null for a conversation started anywhere
+     * else, a call made inside none, or a server that does not say.
+     */
+    origin(): OrknuxSessionOrigin | null;
+  };
+
+  /**
+   * The plugin's own data, kept between calls in each workspace it runs in -
+   * under `PLUGIN_STORE`. A space per plugin per workspace: no other plugin
+   * and no other workspace reads it. Values make the trip as JSON, at most
+   * 65536 characters each and 10000 keys a space; a key is at most 400.
+   * Without the grant, or in a call that belongs to no workspace, `get`
+   * answers null and the rest `{ error }`.
+   */
+  store: {
+    /** What [key] holds, parsed, or null where it holds nothing. */
+    get(key: string): unknown;
+    /** Keeps [value] under [key], replacing what was there. */
+    put(key: string, value: unknown): { ok: true } | { error: string };
+    /** Removes [key], if it held anything. */
+    delete(key: string): { ok: true } | { error: string };
+    /** The keys starting with [prefix], in order, with their values; at most [limit] (100, up to 500). */
+    list(prefix?: string, limit?: number): { entries: { key: string; value: unknown }[] } | { error: string };
   };
 
   /**

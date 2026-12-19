@@ -521,6 +521,15 @@ function ungrantedHelpers(): OrknuxHelpers {
         get: (): null => null,
         kind: (): null => null,
       },
+      // Out here a conversation came from nowhere.
+      origin: (): null => null,
+    },
+    /* The plugin's own data lives on the server; out here there is none, said as the sandbox says it. */
+    store: {
+      get: (): null => null,
+      put: (): { error: string } => ({ error: 'there is no plugin store here: only a call made on a server carries one' }),
+      delete: (): { error: string } => ({ error: 'there is no plugin store here: only a call made on a server carries one' }),
+      list: (): { error: string } => ({ error: 'there is no plugin store here: only a call made on a server carries one' }),
     },
     /*
      * And no rasteriser out here either, refused in the same shape the other
@@ -729,6 +738,8 @@ declare abstract class OrknuxPluginContract {
    * `render` answers the page's body as HTML, and `handle` answers what the
    * page asks through `orknux.call(action, data)`. Both are handed a context
    * carrying `settings`, the `workspaceId`, the `perspective` and the `page`.
+   * An Admin page's context also lists `workspaces`, and its `orknux.call`
+   * may name one as `workspaceId` in its data to have `handle` run there.
    * Defaults to none.
    *
    * The HTML is drawn in a sandboxed frame with no origin, no cookies and no
