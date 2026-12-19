@@ -270,72 +270,123 @@ function teamsPackage(form) {
 /** The Admin page: a form whose answers become the package. Drawn in the interface's card, with its look. */
 const PACKAGE_PAGE = `
 <style>
-  .grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:0 24px}
-  .hint{font-size:12px;color:var(--color-text-secondary);margin:4px 0 0}
-  fieldset{border:0;padding:0;margin:0 0 16px}
-  legend{color:var(--color-text-primary);font-size:13px;font-weight:500;margin-bottom:6px;padding:0}
-  .scopes label{display:inline-flex;gap:6px;align-items:center;margin-right:16px;font-weight:400}
-  .icons{display:flex;gap:16px;align-items:center}
-  .icons img{border:1px solid var(--color-border);border-radius:6px;background:var(--color-surface)}
-  h2{margin-top:8px}
-  ol{margin:0 0 16px;padding-left:20px}
-  ol li{margin:0 0 4px}
-  .actions{display:flex;gap:8px;align-items:center;margin:8px 0 16px}
+  .page{width:100%}
+  .section{border:1px solid var(--color-border);border-radius:8px;padding:20px;margin:0 0 16px;background:var(--color-surface-raised)}
+  .section > h2{margin:0 0 4px}
+  .section > .about{color:var(--color-text-secondary);font-size:13px;margin:0 0 16px}
+  .steps{list-style:none;margin:0;padding:0;display:flex;flex-direction:column;gap:10px;counter-reset:step}
+  .steps li{counter-increment:step;display:flex;gap:12px;align-items:baseline}
+  .steps li::before{content:counter(step);flex:none;width:22px;height:22px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;
+    font-size:12px;font-weight:600;color:var(--color-text-primary);background:var(--color-surface-hover);transform:translateY(-1px)}
+  .two{display:grid;grid-template-columns:1fr 1fr;gap:0 20px}
+  @media (max-width:640px){.two{grid-template-columns:1fr}}
+  .hint{font-size:12px;color:var(--color-text-secondary);margin:6px 0 0}
+  .mono{font-family:var(--font-mono);font-size:13px}
+  .kinds{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+  @media (max-width:640px){.kinds{grid-template-columns:1fr}}
+  .kind{display:flex;gap:10px;align-items:flex-start;margin:0;padding:14px;border:1px solid var(--color-border);border-radius:8px;cursor:pointer;font-weight:400;background:var(--color-surface)}
+  .kind:has(input:checked){border-color:var(--color-accent-brand);box-shadow:0 0 0 1px var(--color-accent-brand)}
+  .kind input{margin-top:3px}
+  .kind b{display:block;color:var(--color-text-primary);font-weight:600;margin-bottom:2px}
+  .kind span{display:block;font-size:12px;color:var(--color-text-secondary)}
+  .badge{display:inline-block;margin-left:6px;padding:0 6px;border-radius:999px;font-size:11px;font-weight:500;color:var(--color-text-secondary);border:1px solid var(--color-border)}
+  .colour{display:flex;gap:8px}
+  .colour input[type=color]{flex:none;width:38px;height:34px;padding:2px;cursor:pointer}
+  fieldset{border:0;padding:0;margin:0}
+  legend{color:var(--color-text-primary);font-size:13px;font-weight:500;margin-bottom:8px;padding:0}
+  .scopes{display:flex;flex-wrap:wrap;gap:8px}
+  .scopes label{display:inline-flex;gap:8px;align-items:center;margin:0;padding:6px 12px;border:1px solid var(--color-border);border-radius:999px;font-weight:400;cursor:pointer;background:var(--color-surface)}
+  .scopes label:has(input:disabled){opacity:.7;cursor:default}
+  .icon{display:flex;gap:16px;align-items:center;padding:14px;border:1px solid var(--color-border);border-radius:8px;background:var(--color-surface)}
+  .icon .well{flex:none;width:72px;height:72px;border-radius:8px;display:flex;align-items:center;justify-content:center;background:var(--color-bg);border:1px solid var(--color-border)}
+  .icon .about{min-width:0;flex:1}
+  .icon .about b{display:block;color:var(--color-text-primary);font-weight:600}
+  .icon .about span{display:block;font-size:12px;color:var(--color-text-secondary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+  .icon .buttons{display:flex;gap:8px;margin-top:8px}
+  .icon input[type=file]{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+  .pick{display:inline-block;margin:0;font-size:13px;font-weight:500;border-radius:6px;padding:5px 12px;cursor:pointer;border:1px solid var(--color-border);background:var(--color-surface-raised);color:var(--color-text-primary)}
+  .pick:hover{background:var(--color-surface-hover)}
+  .pick:focus-within{border-color:var(--color-text-secondary)}
+  .actions{display:flex;gap:12px;align-items:center;margin:4px 0 16px}
+  .actions button{padding:8px 18px}
   .done{color:var(--color-text-secondary)}
+  .error p{margin:0 0 4px}
+  #after ol{margin:0 0 12px;padding-left:20px}
+  #after li{margin:0 0 6px}
+  summary{cursor:pointer;color:var(--color-text-secondary)}
+  .section > .field:last-child{margin-bottom:0}
 </style>
-<h2>Before you start</h2>
-<ol>
-  <li>In the Azure portal, create an <b>Azure Bot</b> - single tenant, in your organisation's tenant. The free tier covers Teams.</li>
-  <li>Under its <b>Configuration</b>, copy the <b>Microsoft App ID</b>; that is the bot's app ID below.</li>
-  <li>Under <b>Channels</b>, add <b>Microsoft Teams</b>.</li>
-</ol>
+<div class="page">
+<section class="section">
+  <h2>Before you start</h2>
+  <p class="about">Teams talks to Orknux through an Azure Bot, which you make once.</p>
+  <ol class="steps">
+    <li><span>In the Azure portal, create an <b>Azure Bot</b> - single tenant, in your organisation's tenant. The free tier covers Teams.</span></li>
+    <li><span>Under its <b>Configuration</b>, copy the <b>Microsoft App ID</b>; that is the bot's app ID below.</span></li>
+    <li><span>Under <b>Channels</b>, add <b>Microsoft Teams</b>.</span></li>
+  </ol>
+</section>
 <form id="form" novalidate>
-  <h2>The package</h2>
-  <div class="field"><label for="kind">Package type</label>
-    <select id="kind" name="kind">
-      <option value="bot">Teams bot</option>
-      <option value="agent">Agent for Copilot and Teams</option>
-    </select>
-    <p class="hint" id="kindHint"></p></div>
-  <h2>The app</h2>
-  <div class="grid">
-    <div class="field"><label for="botId">Bot's app ID</label><input id="botId" name="botId" placeholder="00000000-0000-0000-0000-000000000000" required>
-      <p class="hint">Also the app's own ID, so a package made again updates the app instead of adding another.</p></div>
-    <div class="field"><label for="version">Version</label><input id="version" name="version" value="1.0.0">
-      <p class="hint">Raise it each time you upload the app again.</p></div>
-    <div class="field"><label for="shortName">Name</label><input id="shortName" name="shortName" maxlength="30" value="Orknux">
-      <p class="hint">What people see in Teams and type after @. Up to 30 characters.</p></div>
-    <div class="field"><label for="fullName">Full name</label><input id="fullName" name="fullName" maxlength="100" placeholder="The name, if left empty">
-      <p class="hint">Shown in the app's details. Up to 100 characters.</p></div>
+  <section class="section">
+    <h2>Package type</h2>
+    <p class="about">What Teams is handed: both are the same bot.</p>
+    <div class="kinds">
+      <label class="kind"><input type="radio" name="kind" value="bot" checked><span><b>Teams bot</b><span>The classic Teams app: the bot in direct messages, channels and group chats. Every Teams client reads it.</span></span></label>
+      <label class="kind"><input type="radio" name="kind" value="agent"><span><b>Agent for Copilot and Teams<em class="badge">Preview</em></b><span>Also offered in Microsoft 365 Copilot, as Microsoft now recommends. Always takes direct messages; your tenant may not offer it in Copilot yet.</span></span></label>
+    </div>
+  </section>
+  <section class="section">
+    <h2>The app</h2>
+    <p class="about">What people see in Teams.</p>
+    <div class="field"><label for="botId">Bot's app ID</label><input id="botId" name="botId" class="mono" placeholder="00000000-0000-0000-0000-000000000000" required>
+      <p class="hint">The Microsoft App ID from the Azure Bot. It is the app's own ID too, so a package made again updates the app instead of adding another.</p></div>
+    <div class="two">
+      <div class="field"><label for="shortName">Name</label><input id="shortName" name="shortName" maxlength="30" value="Orknux">
+        <p class="hint">What people type after @. Up to 30 characters.</p></div>
+      <div class="field"><label for="fullName">Full name</label><input id="fullName" name="fullName" maxlength="100" placeholder="The name, if left empty">
+        <p class="hint">Shown in the app's details. Up to 100 characters.</p></div>
+      <div class="field"><label for="version">Version</label><input id="version" name="version" class="mono" value="1.0.0">
+        <p class="hint">Raise it each time you upload the app again.</p></div>
+      <div class="field"><label for="accentColor">Accent colour</label><div class="colour"><input type="color" id="accentPicker" value="#09090b" aria-label="Pick the accent colour"><input id="accentColor" name="accentColor" class="mono" value="#09090B"></div>
+        <p class="hint">Behind the icon in Teams.</p></div>
+    </div>
     <div class="field"><label for="shortDescription">Short description</label><input id="shortDescription" name="shortDescription" maxlength="80" value="Your Orknux agents, in Teams.">
       <p class="hint">Up to 80 characters.</p></div>
-    <div class="field"><label for="accentColor">Accent colour</label><input id="accentColor" name="accentColor" value="#09090B">
-      <p class="hint">Behind the icon in Teams, as #RRGGBB.</p></div>
-  </div>
-  <div class="field"><label for="fullDescription">Full description</label><textarea id="fullDescription" name="fullDescription" maxlength="4000" placeholder="The short description, if left empty"></textarea></div>
-  <fieldset class="scopes"><legend>Where it can be talked to</legend>
-    <label><input type="checkbox" name="scopes" value="personal" id="personal" checked> Direct messages</label>
-    <label><input type="checkbox" name="scopes" value="team" checked> Team channels</label>
-    <label><input type="checkbox" name="scopes" value="groupChat" checked> Group chats</label>
-  </fieldset>
-  <h2>Who publishes it</h2>
-  <p class="hint">Teams shows these in the app's details, and requires all four; your organisation's own pages will do.</p>
-  <div class="grid">
-    <div class="field"><label for="developerName">Developer</label><input id="developerName" name="developerName" maxlength="32"></div>
-    <div class="field"><label for="websiteUrl">Website</label><input id="websiteUrl" name="websiteUrl" placeholder="https://"></div>
-    <div class="field"><label for="privacyUrl">Privacy statement</label><input id="privacyUrl" name="privacyUrl" placeholder="https://"></div>
-    <div class="field"><label for="termsUrl">Terms of use</label><input id="termsUrl" name="termsUrl" placeholder="https://"></div>
-  </div>
-  <h2>Icons</h2>
-  <p class="hint">The Orknux mark unless you choose your own: a 192 x 192 PNG in colour, and a 32 x 32 PNG drawn in white on transparent.</p>
-  <div class="grid">
-    <div class="field"><label for="colorIcon">Colour icon</label><div class="icons"><img id="colorPreview" width="48" height="48" alt="" src="data:image/png;base64,${DEFAULT_COLOR_ICON}"><input id="colorIcon" type="file" accept="image/png"></div></div>
-    <div class="field"><label for="outlineIcon">Outline icon</label><div class="icons"><img id="outlinePreview" width="32" height="32" alt="" src="data:image/png;base64,${DEFAULT_OUTLINE_ICON}"><input id="outlineIcon" type="file" accept="image/png"></div></div>
-  </div>
+    <div class="field"><label for="fullDescription">Full description</label><textarea id="fullDescription" name="fullDescription" maxlength="4000" placeholder="The short description, if left empty"></textarea></div>
+    <fieldset><legend>Where it can be talked to</legend>
+      <div class="scopes">
+        <label><input type="checkbox" name="scopes" value="personal" id="personal" checked> Direct messages</label>
+        <label><input type="checkbox" name="scopes" value="team" checked> Team channels</label>
+        <label><input type="checkbox" name="scopes" value="groupChat" checked> Group chats</label>
+      </div>
+    </fieldset>
+  </section>
+  <section class="section">
+    <h2>Who publishes it</h2>
+    <p class="about">Teams shows these in the app's details and requires all four; your organisation's own pages will do.</p>
+    <div class="two">
+      <div class="field"><label for="developerName">Developer</label><input id="developerName" name="developerName" maxlength="32" placeholder="Your organisation"></div>
+      <div class="field"><label for="websiteUrl">Website</label><input id="websiteUrl" name="websiteUrl" placeholder="https://"></div>
+      <div class="field"><label for="privacyUrl">Privacy statement</label><input id="privacyUrl" name="privacyUrl" placeholder="https://"></div>
+      <div class="field"><label for="termsUrl">Terms of use</label><input id="termsUrl" name="termsUrl" placeholder="https://"></div>
+    </div>
+  </section>
+  <section class="section">
+    <h2>Icons</h2>
+    <p class="about">The Orknux mark unless you choose your own.</p>
+    <div class="two">
+      <div class="icon"><div class="well"><img id="colorPreview" width="56" height="56" alt="" src="data:image/png;base64,${DEFAULT_COLOR_ICON}"></div>
+        <div class="about"><b>Colour icon</b><span>192 x 192 PNG, in colour</span><span id="colorName">The Orknux mark</span>
+          <div class="buttons"><label class="pick">Choose PNG<input id="colorIcon" type="file" accept="image/png"></label><button type="button" class="reset" data-icon="colorIcon" hidden>Use the Orknux mark</button></div></div></div>
+      <div class="icon"><div class="well"><img id="outlinePreview" width="32" height="32" alt="" src="data:image/png;base64,${DEFAULT_OUTLINE_ICON}"></div>
+        <div class="about"><b>Outline icon</b><span>32 x 32 PNG, white on transparent</span><span id="outlineName">The Orknux mark</span>
+          <div class="buttons"><label class="pick">Choose PNG<input id="outlineIcon" type="file" accept="image/png"></label><button type="button" class="reset" data-icon="outlineIcon" hidden>Use the Orknux mark</button></div></div></div>
+    </div>
+  </section>
   <div class="actions"><button type="submit" id="make">Download package</button><span id="said" class="done"></span></div>
   <div id="problems" class="error"></div>
 </form>
-<div id="after" hidden>
+<section id="after" class="section" hidden>
   <h2>Then</h2>
   <ol>
     <li>In Teams, open <b>Apps</b> -> <b>Manage your apps</b> -> <b>Upload an app</b> -> <b>Upload an app to your organisation's app catalogue</b>, and choose the file.</li>
@@ -343,29 +394,46 @@ const PACKAGE_PAGE = `
     <li>To put it in front of everybody, add it to a setup policy under Teams apps -> Setup policies.</li>
   </ol>
   <details><summary>manifest.json</summary><pre id="manifest"></pre></details>
+</section>
 </div>
 <script>
-  const HINTS = {
-    bot: 'The classic Teams app: the bot in direct messages, channels and group chats. Every Teams client reads it.',
-    agent: 'What Microsoft now recommends for an agent built elsewhere: the same bot, also offered in Microsoft 365 Copilot. It always takes direct messages. Still in preview at Microsoft, so your tenant may not offer it in Copilot yet.',
-  };
-  const kind = document.getElementById('kind');
   const personal = document.getElementById('personal');
   const shown = () => {
-    document.getElementById('kindHint').textContent = HINTS[kind.value];
-    if (kind.value === 'agent') personal.checked = true;
-    personal.disabled = kind.value === 'agent';
+    const agent = document.querySelector('input[name=kind]:checked').value === 'agent';
+    if (agent) personal.checked = true;
+    personal.disabled = agent;
   };
-  kind.addEventListener('change', shown);
+  for (const one of document.querySelectorAll('input[name=kind]')) one.addEventListener('change', shown);
   shown();
+  // The picker and the text say the same colour: either may be changed.
+  const picker = document.getElementById('accentPicker');
+  const accent = document.getElementById('accentColor');
+  picker.addEventListener('input', () => { accent.value = picker.value.toUpperCase(); });
+  accent.addEventListener('input', () => { if (/^#[0-9a-fA-F]{6}$/.test(accent.value)) picker.value = accent.value.toLowerCase(); });
   const icons = { colorIcon: '', outlineIcon: '' };
-  for (const [input, preview] of [['colorIcon', 'colorPreview'], ['outlineIcon', 'outlinePreview']]) {
+  const ICONS = { colorIcon: ['colorPreview', 'colorName'], outlineIcon: ['outlinePreview', 'outlineName'] };
+  const marks = {};
+  for (const [input, [preview, name]] of Object.entries(ICONS)) {
+    marks[input] = document.getElementById(preview).src;
+    const reset = document.querySelector('.reset[data-icon=' + input + ']');
     document.getElementById(input).addEventListener('change', (event) => {
       const file = event.target.files[0];
-      if (!file) { icons[input] = ''; return; }
+      if (!file) return;
       const reader = new FileReader();
-      reader.onload = () => { icons[input] = String(reader.result); document.getElementById(preview).src = String(reader.result); };
+      reader.onload = () => {
+        icons[input] = String(reader.result);
+        document.getElementById(preview).src = String(reader.result);
+        document.getElementById(name).textContent = file.name;
+        reset.hidden = false;
+      };
       reader.readAsDataURL(file);
+    });
+    reset.addEventListener('click', () => {
+      icons[input] = '';
+      document.getElementById(input).value = '';
+      document.getElementById(preview).src = marks[input];
+      document.getElementById(name).textContent = 'The Orknux mark';
+      reset.hidden = true;
     });
   }
   const form = document.getElementById('form');

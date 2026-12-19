@@ -9,7 +9,7 @@
     "microsoft"
   ],
   "summary": "Microsoft Teams messages, wrapped for workflows and agents.",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "icon": "icon.svg",
   "descriptionPath": "README.md"
 }
