@@ -4,14 +4,15 @@ GitHub needs no trigger of its own: what an
 installation already has is a webhook trigger, and this plugin is the other
 half — verify the delivery is really GitHub's, then ask back. Search issues
 and code, read a file at a ref, check what a build came to and read the
-Actions log that says why, and leave a comment where the conversation is.
+Actions log that says why, leave a comment where the conversation is - and
+deliver a change: a branch, a commit of several files, and a pull request.
 
 The functions serve workflows; the tools front them for agents, so a model
 can work a repository the way a person does — look first, then speak. Calls
 go through the server under `NETWORK_REQUEST`, against a GitHub connection -
 a connection of the kind this plugin declares, holding the API root and a token.
 
-## Thirty-four functions, thirty-two of them tools
+## Thirty-nine functions, thirty-seven of them tools
 
 Everything except the webhook pair is fronted to agents. `verify` and
 `describe` are a trigger's, not a model's: one is an HMAC check and the other
@@ -107,6 +108,36 @@ about which token these accept.
 | `markReadyForReview(owner, repo, number)` | Takes a pull request out of draft — the site's *Ready for review* button. Answers `number`, `draft` and `url`; `draft: false` is the proof it moved. A PR already out of draft is answered as it is. |
 | `convertToDraft(owner, repo, number)` | The reverse: back into draft while work goes on. |
 
+
+### Delivering code
+
+Five functions take a change from nothing to a pull request without leaving the
+plugin - what an agent asked to "deliver as a pull request" needs, and what used
+to take the built-in `http_request` against GitHub's REST API. The order is the
+point: **branch, write, open** - never a commit on the default branch.
+
+| Function | Answers |
+|---|---|
+| `createBranch(owner, repo, name, from = "")` | **Writes.** Makes a branch. `from` is a branch, a tag or a commit sha; empty starts from the repository's default branch. Answers `name`, `ref`, `sha` (where it starts) and `from`. A name that is taken is refused by GitHub, in its words. A leading `refs/heads/` is tolerated. |
+| `writeFiles(owner, repo, branch, message, files = [], deletions = [])` | **Writes.** One commit on an existing branch, however many files it touches, through the Git Data API: a blob for each file, one tree on top of the branch's own, one commit, and the branch moved to it. `files` is a list of `{ "path", "content" }` - the file is replaced whole, or made if it is new - with `"encoding": "base64"` for binary content and `"executable": true` for mode 100755. `deletions` is a list of paths to remove. Answers `branch`, the commit's `sha` and `url`, and how many files were `written` and `deleted`. Everything is checked before the first request, so a bad path in the fifth file leaves nothing behind; the branch is moved **without force**, so a branch that moved meanwhile is refused rather than overwritten. It never creates the branch: a branch that is not there is a 404, which is `createBranch`'s to fix. |
+| `createPullRequest(owner, repo, head, base, title, body = "", draft = false)` | **Writes.** Opens a pull request. `head` is the branch with the changes (`owner:branch` from a fork); an empty `base` is the default branch. Answers `number`, `url`, `draft`, `head` and `base`. |
+| `updatePullRequest(owner, repo, number, title = "", body = "", state = "keep", draft = "keep")` | **Writes.** Changes only what is given: an empty `title` or `body` stays as it is (the description is replaced whole - read it with `openPull` first to change part of it), `state` is `open`, `closed` or `keep`, `draft` is `draft`, `ready` or `keep`. The draft move goes through GraphQL, the way `markReadyForReview` does. Answers `number`, `title`, `body`, `state`, `draft` and `url` as they stand afterwards. |
+| `mergePullRequest(owner, repo, number, method = "merge", commitTitle = "", commitMessage = "")` | **Writes, and cannot be undone.** Merges with `merge`, `squash` or `rebase`. GitHub's refusal - a draft, a conflict, a required check or review missing - is passed on in its words. Answers `merged`, the `sha` of the commit on the base branch and GitHub's `message`. |
+
+A whole delivery is three calls:
+
+```
+github_createBranch      {"github": "<connection>", "owner": "acme", "repo": "api", "name": "fix/login"}
+github_writeFiles        {"github": "<connection>", "owner": "acme", "repo": "api", "branch": "fix/login",
+                          "message": "Fix the login redirect", "files": [{"path": "src/login.ts", "content": "..."}]}
+github_createPullRequest {"github": "<connection>", "owner": "acme", "repo": "api", "head": "fix/login",
+                          "base": "", "title": "Fix the login redirect", "body": "Why, and how it was tested."}
+```
+
+and the `url` the last one answers is the one to give a person. The functions
+that already exist read the result back: `openPull` for the diff, `buildStatus`
+for the checks.
+
 ## What "approved" means, and what it does not
 
 GitHub keeps every review as an event, so the same person shows up as often as
@@ -172,6 +203,16 @@ Enterprise Server side by side, and a call says which.
 2. Authenticate with a **Bearer token**: a fine-grained personal access token,
    or a GitHub App user token — see *Token access* below for what it needs.
    The connection's check signs in and says whose token it is.
+   **A plain HTTP connection to `api.github.com` is not one.** A connection of
+   the plain *HTTP* kind - production's "Orknux GitHub" is one - looks the
+   same on the Integrations page, but only a connection of the kind **GitHub**
+   hands the plugin its address and its token. Given a plain HTTP one, every
+   function here - the delivery ones included - refuses with *"not a GitHub
+   connection of this plugin's kind"*, rather than send a request to no
+   address. Make a new connection of the kind GitHub with the same token; the
+   agent then needs that one granted. (The built-in `http_request` can reach
+   GitHub through a plain HTTP connection, which is how code was delivered
+   before these functions.)
 3. Optionally fill in its two fields: **Organization**, the owner to fall back
    to as above, and **Default agent model**, the model an agent task uses when
    the call names none, as `listAgentModels` spells it (empty lets GitHub
@@ -226,6 +267,11 @@ flat answer a condition or an action can read.
 
 ## What it asks for, and why
 
+The delivery functions ask for nothing new: they are more requests under the
+same `NETWORK_REQUEST`, and the file contents they send travel as JSON text, so
+`TEXT_ENCODING` is not asked for them either.
+
+
 `TEXT_ENCODING`, for `TextEncoder` and nothing else. GitHub signs the bytes it
 sent, so the body has to become bytes the same way it was written — UTF-8 —
 rather than by whatever a hand-rolled loop does with a character outside
@@ -244,6 +290,8 @@ no network of its own — the server makes each call on its behalf.
 | `comment`, `reviewComment`, `replyToComment`, `messageAgentTask`, `approve`, `editPull`, `markReadyForReview`, `convertToDraft` | Write on pull requests |
 | `buildStatus` | Read on commit statuses and checks — or, failing that, a `githubClassic` connection with a classic `repo`-scope token |
 | `workflowRuns`, `runJobs`, `jobLog`, `runArtifacts`, `downloadArtifact` | **Actions: read** on a fine-grained token; `repo` (or `public_repo` for public repositories) on a classic one |
+| `createBranch`, `writeFiles` | **Contents: read and write** on a fine-grained token; `repo` on a classic one |
+| `createPullRequest`, `updatePullRequest`, `mergePullRequest` | **Pull requests: read and write** - and *Contents: read and write* for `mergePullRequest`, which writes to the base branch. A branch protection rule or a required review still applies: the token does not get round it |
 | `rerunFailedJobs` | **Actions: read and write** on a fine-grained token; `repo` on a classic one |
 | The agent-task functions | A **user** token with Copilot access |
 
@@ -263,7 +311,7 @@ supports and a thing reviewers do.
 
 ## The shapes it exports
 
-Forty-one, so a workflow passes a pull request around rather than a bare map,
+Forty-six, so a workflow passes a pull request around rather than a bare map,
 and a condition reads `.overall` instead of indexing into JSON.
 
 | | |
@@ -275,6 +323,7 @@ and a condition reads `.overall` instead of indexing into JSON.
 | Searches | `PullSearch`, `CodeSearch`, `CommitSearch`, and the `PullMatch`, `CodeMatch`, `CommitMatch` they hold |
 | Listings | `RepoList`, `Repo`, `FileList`, `FileHistory` |
 | Writing and agents | `Comment`, `PullComments`, `ReviewThread`, `ThreadComment`, `PullText`, `DraftState`, `AgentTask` |
+| Delivering code | `Branch`, `FilesWritten`, `NewPull`, `PullState`, `MergeResult` |
 
 `orkx plugin check` prints every field of every one of them.
 

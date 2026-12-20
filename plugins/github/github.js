@@ -219,7 +219,8 @@ const GUIDE = `Reaching GitHub's API takes a token, and this connection keeps it
 3. **Token**: a fine-grained personal access token, from GitHub's *Settings → Developer
    settings → Personal access tokens*, with read access to the repositories the workspace
    should see - and Pull requests: write, where commenting and Copilot agent tasks are
-   wanted. A GitHub App user token works too; the agent-task functions answer only a user
+   wanted, plus Contents: write where an agent is to deliver code (branches and
+   commits). A GitHub App user token works too; the agent-task functions answer only a user
    token.
 
 Where an organization has not approved fine-grained tokens, or one cannot read commit
@@ -938,6 +939,65 @@ export default class Github extends OrknuxPlugin {
           { name: 'url', kind: 'string', description: 'The link for a person to open.' },
         ],
       }),
+
+      new OrknuxObject({
+        name: 'Branch',
+        description: 'A branch that was made.',
+        properties: [
+          { name: 'name', kind: 'string', description: 'The branch name, without refs/heads/ - what writeFiles and createPullRequest take.' },
+          { name: 'ref', kind: 'string', description: 'The full ref, refs/heads/<name>.' },
+          { name: 'sha', kind: 'string', description: 'The commit the branch starts at.' },
+          { name: 'from', kind: 'string', description: 'What it was made from: the branch, tag or sha asked for, or the default branch.' },
+        ],
+      }),
+
+      new OrknuxObject({
+        name: 'FilesWritten',
+        description: 'The one commit writeFiles made.',
+        properties: [
+          { name: 'branch', kind: 'string', description: 'The branch the commit is now the head of.' },
+          { name: 'sha', kind: 'string', description: 'The new commit.' },
+          { name: 'url', kind: 'string', description: 'The link for a person to open the commit.' },
+          { name: 'written', kind: 'number', description: 'How many files were added or changed.' },
+          { name: 'deleted', kind: 'number', description: 'How many files were deleted.' },
+        ],
+      }),
+
+      new OrknuxObject({
+        name: 'NewPull',
+        description: 'A pull request that was opened.',
+        properties: [
+          { name: 'number', kind: 'number', description: 'What every other pull request function takes.' },
+          { name: 'url', kind: 'string', description: 'The link for a person to open.' },
+          { name: 'draft', kind: 'boolean', description: 'Whether it was opened as a draft.' },
+          { name: 'head', kind: 'string', description: 'The branch with the changes.' },
+          { name: 'base', kind: 'string', description: 'The branch it asks to merge into.' },
+        ],
+      }),
+
+      new OrknuxObject({
+        name: 'PullState',
+        description: 'A pull request after updatePullRequest changed it.',
+        properties: [
+          { name: 'number', kind: 'number', description: 'Which pull request.' },
+          { name: 'title', kind: 'string', description: 'The one-line title.' },
+          { name: 'body', kind: 'string', description: 'The description, as GitHub markdown.' },
+          { name: 'state', kind: 'string', description: 'open or closed.' },
+          { name: 'draft', kind: 'boolean', description: 'Whether it is a draft.' },
+          { name: 'url', kind: 'string', description: 'The link for a person to open.' },
+        ],
+      }),
+
+      new OrknuxObject({
+        name: 'MergeResult',
+        description: 'What merging a pull request came to.',
+        properties: [
+          { name: 'number', kind: 'number', description: 'Which pull request.' },
+          { name: 'merged', kind: 'boolean', description: 'Whether it is merged now.' },
+          { name: 'sha', kind: 'string', description: 'The commit the merge made on the base branch.' },
+          { name: 'message', kind: 'string', description: 'GitHub\'s own words about it.' },
+        ],
+      }),
     ];
   }
 
@@ -1352,6 +1412,11 @@ minutes for everybody on the PR.`,
       new OrknuxFunctionTool({ function: 'editPull' }),
       new OrknuxFunctionTool({ function: 'markReadyForReview' }),
       new OrknuxFunctionTool({ function: 'convertToDraft' }),
+      new OrknuxFunctionTool({ function: 'createBranch' }),
+      new OrknuxFunctionTool({ function: 'writeFiles' }),
+      new OrknuxFunctionTool({ function: 'createPullRequest' }),
+      new OrknuxFunctionTool({ function: 'updatePullRequest' }),
+      new OrknuxFunctionTool({ function: 'mergePullRequest' }),
     ];
   }
 
@@ -2828,6 +2893,300 @@ minutes for everybody on the PR.`,
         returnType: 'DraftState',
         run: (github, owner, repo, number) => drafted(through(this.settings, github), owner, repo, number, true),
       }),
+
+      new OrknuxFunction({
+        name: 'createBranch',
+        description:
+          'Writes: makes a new branch in a repository. Pass owner and repo (or the repo as owner/name, or ' +
+          'an empty owner for the configured organization), the new branch\'s name, and what to start it ' +
+          'from - a branch, a tag or a commit sha - or nothing to start from the default branch. Answers ' +
+          'the name, the full ref and the sha it starts at. GitHub refuses a name that is taken. Then ' +
+          'writeFiles puts a commit on it and createPullRequest opens the pull request.',
+        params: [
+          GITHUB,
+          { name: 'owner', type: 'string' },
+          { name: 'repo', type: 'string' },
+          { name: 'name', type: 'string' },
+          { name: 'from', type: 'string', required: false, default: '' },
+        ],
+        returnType: 'Branch',
+        run: (github, owner, repo, name, from) => {
+          const settings = through(this.settings, github);
+          const base = repoPath(settings, owner, repo);
+          const branch = branchName(name, 'name');
+          const source = typeof from === 'string' && from.trim().length > 0 ? from.trim() : defaultBranchOf(settings, base);
+          const sha = shaOf(settings, base, source);
+          const made = read(settings, {
+            method: 'POST',
+            path: `${base}/git/refs`,
+            body: { ref: `refs/heads/${branch}`, sha: sha },
+          }).json;
+          return { name: branch, ref: at(made, 'ref') ?? `refs/heads/${branch}`, sha: sha, from: source };
+        },
+      }),
+
+      new OrknuxFunction({
+        name: 'writeFiles',
+        description:
+          'Writes: makes ONE commit on an existing branch that adds, changes and deletes several files at ' +
+          'once, and moves the branch to it - never a force push, so a branch that moved meanwhile is ' +
+          'refused rather than overwritten. Pass owner and repo (or the repo as owner/name, or an empty ' +
+          'owner for the configured organization), the branch (createBranch makes one - this never writes ' +
+          'to a branch that is not there), the commit message, and files: a list of objects, each ' +
+          '{"path": "src/a.txt", "content": "the whole new text"} - the file is replaced whole, or made if ' +
+          'it is new. Add "encoding": "base64" where content is base64 of binary bytes, and "executable": ' +
+          'true for an executable file. deletions is a list of paths to remove. At least one file or ' +
+          'deletion is needed; a path appears once. Paths are from the repository root. Answers the ' +
+          'commit\'s sha and url and how many files were written and deleted. Never commit to the ' +
+          'default branch to deliver a change: branch, write, then createPullRequest.',
+        params: [
+          GITHUB,
+          { name: 'owner', type: 'string' },
+          { name: 'repo', type: 'string' },
+          { name: 'branch', type: 'string' },
+          { name: 'message', type: 'string' },
+          { name: 'files', type: 'array', required: false, default: [] },
+          { name: 'deletions', type: 'array', required: false, default: [] },
+        ],
+        returnType: 'FilesWritten',
+        run: (github, owner, repo, branch, message, files, deletions) => {
+          const settings = through(this.settings, github);
+          const base = repoPath(settings, owner, repo);
+          const name = branchName(branch, 'branch');
+          if (typeof message !== 'string' || message.trim().length === 0) {
+            throw new Error('a commit needs a message');
+          }
+          const written = Array.isArray(files) ? files : [];
+          const removed = Array.isArray(deletions) ? deletions : [];
+          if (written.length === 0 && removed.length === 0) {
+            throw new Error('there is nothing to commit: pass files to write, paths to delete, or both');
+          }
+
+          /* Everything is checked before the first request, so a mistake in the fifth file leaves no blobs behind. */
+          const seen = new Set();
+          const claim = (path) => {
+            const clean = repoFilePath(path);
+            if (seen.has(clean)) {
+              throw new Error(`the path ${clean} is given twice - one commit holds one version of a file`);
+            }
+            seen.add(clean);
+            return clean;
+          };
+          const planned = written.map((one, index) => {
+            if (one === null || typeof one !== 'object' || typeof one.content !== 'string') {
+              throw new Error(`files[${index}] has to be an object with a path and a content string`);
+            }
+            const encoding = one.encoding === undefined || one.encoding === null || one.encoding === '' ? 'utf-8' : one.encoding;
+            if (encoding !== 'utf-8' && encoding !== 'base64') {
+              throw new Error(`files[${index}] has the encoding ${JSON.stringify(encoding)}, which is utf-8 or base64`);
+            }
+            return { path: claim(one.path), content: one.content, encoding: encoding, executable: one.executable === true };
+          });
+          const gone = removed.map((path) => claim(path));
+
+          const head = at(read(settings, { path: `${base}/git/ref/heads/${escapedPath(name)}` }).json, 'object');
+          const parent = at(head, 'sha');
+          if (typeof parent !== 'string') {
+            throw new Error(`the branch ${name} has no commit to build on`);
+          }
+          const tree = at(at(read(settings, { path: `${base}/git/commits/${parent}` }).json, 'tree'), 'sha');
+
+          const entries = planned.map((one) => {
+            const blob = read(settings, {
+              method: 'POST',
+              path: `${base}/git/blobs`,
+              body: { content: one.content, encoding: one.encoding },
+            }).json;
+            return { path: one.path, mode: one.executable ? '100755' : '100644', type: 'blob', sha: at(blob, 'sha') };
+          });
+          for (const path of gone) {
+            entries.push({ path: path, mode: '100644', type: 'blob', sha: null });
+          }
+          const grown = at(
+            read(settings, { method: 'POST', path: `${base}/git/trees`, body: { base_tree: tree, tree: entries } }).json,
+            'sha',
+          );
+          const commit = read(settings, {
+            method: 'POST',
+            path: `${base}/git/commits`,
+            body: { message: message, tree: grown, parents: [parent] },
+          }).json;
+          const sha = at(commit, 'sha');
+          read(settings, {
+            method: 'PATCH',
+            path: `${base}/git/refs/heads/${escapedPath(name)}`,
+            body: { sha: sha, force: false },
+          });
+          return {
+            branch: name,
+            sha: sha,
+            url: at(commit, 'html_url'),
+            written: planned.length,
+            deleted: gone.length,
+          };
+        },
+      }),
+
+      new OrknuxFunction({
+        name: 'createPullRequest',
+        description:
+          'Writes: opens a pull request. Pass owner and repo (or the repo as owner/name, or an empty owner ' +
+          'for the configured organization), head - the branch with the changes (owner:branch for a fork) - ' +
+          'base - the branch to merge into, or an empty string for the default branch - a title, and ' +
+          'optionally the description as GitHub markdown and draft true to open it as a draft. Answers the ' +
+          'number, the url, whether it is a draft, and the head and base. GitHub refuses where head has no ' +
+          'commit base lacks, or a pull request for the pair is already open.',
+        params: [
+          GITHUB,
+          { name: 'owner', type: 'string' },
+          { name: 'repo', type: 'string' },
+          { name: 'head', type: 'string' },
+          { name: 'base', type: 'string' },
+          { name: 'title', type: 'string' },
+          { name: 'body', type: 'string', required: false, default: '' },
+          { name: 'draft', type: 'boolean', required: false, default: false },
+        ],
+        returnType: 'NewPull',
+        run: (github, owner, repo, head, base, title, body, draft) => {
+          const settings = through(this.settings, github);
+          const root = repoPath(settings, owner, repo);
+          if (typeof head !== 'string' || head.trim().length === 0) {
+            throw new Error('a pull request needs a head: the branch with the changes');
+          }
+          if (typeof title !== 'string' || title.trim().length === 0) {
+            throw new Error('a pull request needs a title');
+          }
+          const into = typeof base === 'string' && base.trim().length > 0 ? base.trim() : defaultBranchOf(settings, root);
+          const made = read(settings, {
+            method: 'POST',
+            path: `${root}/pulls`,
+            body: { title: title, head: head.trim(), base: into, body: typeof body === 'string' ? body : '', draft: draft === true },
+          }).json;
+          return {
+            number: at(made, 'number'),
+            url: at(made, 'html_url'),
+            draft: at(made, 'draft') === true,
+            head: at(at(made, 'head'), 'ref') ?? head.trim(),
+            base: at(at(made, 'base'), 'ref') ?? into,
+          };
+        },
+      }),
+
+      new OrknuxFunction({
+        name: 'updatePullRequest',
+        description:
+          'Writes: changes a pull request - its title, description, whether it is open or closed, and whether ' +
+          'it is a draft. Pass owner and repo (or the repo as owner/name, or an empty owner for the ' +
+          'configured organization), the PR number, and only what should change: an empty title or body is ' +
+          'left as it is (the description is replaced whole, so read it with openPull first to change part ' +
+          'of it); state is open, closed or keep; draft is draft, ready or keep. Closing does not delete the ' +
+          'branch. Answers the number, title, body, state, draft and url as they stand afterwards.',
+        params: [
+          GITHUB,
+          { name: 'owner', type: 'string' },
+          { name: 'repo', type: 'string' },
+          { name: 'number', type: 'number' },
+          { name: 'title', type: 'string', required: false, default: '' },
+          { name: 'body', type: 'string', required: false, default: '' },
+          { name: 'state', type: 'string', required: false, default: 'keep', options: ['keep', 'open', 'closed'] },
+          { name: 'draft', type: 'string', required: false, default: 'keep', options: ['keep', 'draft', 'ready'] },
+        ],
+        returnType: 'PullState',
+        run: (github, owner, repo, number, title, body, state, draft) => {
+          const settings = through(this.settings, github);
+          const base = repoPath(settings, owner, repo);
+          const pull = idOf(number, 'number');
+          const wantedState = state === undefined || state === null || state === '' ? 'keep' : state;
+          const wantedDraft = draft === undefined || draft === null || draft === '' ? 'keep' : draft;
+          if (!['keep', 'open', 'closed'].includes(wantedState)) {
+            throw new Error(`state is open, closed or keep, not ${JSON.stringify(state)}`);
+          }
+          if (!['keep', 'draft', 'ready'].includes(wantedDraft)) {
+            throw new Error(`draft is draft, ready or keep, not ${JSON.stringify(draft)}`);
+          }
+          const changes = {};
+          if (typeof title === 'string' && title.trim().length > 0) {
+            changes.title = title;
+          }
+          if (typeof body === 'string' && body.length > 0) {
+            changes.body = body;
+          }
+          if (wantedState !== 'keep') {
+            changes.state = wantedState;
+          }
+          if (Object.keys(changes).length === 0 && wantedDraft === 'keep') {
+            throw new Error('there is nothing to change: pass a title, a body, a state or a draft setting');
+          }
+          /* A draft cannot be moved once the PR is closed, so it moves first unless this call is what reopens it. */
+          const moveDraft = () => {
+            if (wantedDraft !== 'keep') {
+              drafted(settings, owner, repo, pull, wantedDraft === 'draft');
+            }
+          };
+          if (wantedState === 'open') {
+            read(settings, { method: 'PATCH', path: `${base}/pulls/${pull}`, body: changes });
+            moveDraft();
+          } else {
+            moveDraft();
+            if (Object.keys(changes).length > 0) {
+              read(settings, { method: 'PATCH', path: `${base}/pulls/${pull}`, body: changes });
+            }
+          }
+          const now = read(settings, { path: `${base}/pulls/${pull}` }).json;
+          return {
+            number: at(now, 'number'),
+            title: at(now, 'title'),
+            body: at(now, 'body'),
+            state: at(now, 'state'),
+            draft: at(now, 'draft') === true,
+            url: at(now, 'html_url'),
+          };
+        },
+      }),
+
+      new OrknuxFunction({
+        name: 'mergePullRequest',
+        description:
+          'Writes, and cannot be undone: merges a pull request. Pass owner and repo (or the repo as owner/name, ' +
+          'or an empty owner for the configured organization), the PR number, and method - merge, squash or ' +
+          'rebase - and optionally the merge commit\'s title and message. Merge only what a person asked ' +
+          'you to merge, once the checks are green. GitHub refuses a draft, a PR with conflicts, a failing ' +
+          'required check or a missing review, and its words are passed on. Answers whether it merged, the ' +
+          'sha of the commit on the base branch, and GitHub\'s message.',
+        params: [
+          GITHUB,
+          { name: 'owner', type: 'string' },
+          { name: 'repo', type: 'string' },
+          { name: 'number', type: 'number' },
+          { name: 'method', type: 'string', required: false, default: 'merge', options: ['merge', 'squash', 'rebase'] },
+          { name: 'commitTitle', type: 'string', required: false, default: '' },
+          { name: 'commitMessage', type: 'string', required: false, default: '' },
+        ],
+        returnType: 'MergeResult',
+        run: (github, owner, repo, number, method, commitTitle, commitMessage) => {
+          const settings = through(this.settings, github);
+          const base = repoPath(settings, owner, repo);
+          const pull = idOf(number, 'number');
+          const how = method === undefined || method === null || method === '' ? 'merge' : method;
+          if (!['merge', 'squash', 'rebase'].includes(how)) {
+            throw new Error(`method is merge, squash or rebase, not ${JSON.stringify(method)}`);
+          }
+          const asked = { merge_method: how };
+          if (typeof commitTitle === 'string' && commitTitle.length > 0) {
+            asked.commit_title = commitTitle;
+          }
+          if (typeof commitMessage === 'string' && commitMessage.length > 0) {
+            asked.commit_message = commitMessage;
+          }
+          const done = read(settings, { method: 'PUT', path: `${base}/pulls/${pull}/merge`, body: asked }).json;
+          return {
+            number: pull,
+            merged: at(done, 'merged') === true,
+            sha: at(done, 'sha'),
+            message: at(done, 'message'),
+          };
+        },
+      }),
     ];
   }
 }
@@ -3180,4 +3539,71 @@ function logAnswer(job, lines, from, to, step, matcher, tail, context, notes) {
     truncated,
     note: notes.length > 0 ? notes.join(' ') : null,
   };
+}
+
+/*
+ * Writing code back: branches, commits and pull requests.
+ *
+ * What the helpers below share is care about names. A branch or a path is a
+ * string a model typed, and the Git Data API's answer to a bad one is a 422
+ * after some blobs already exist - so each is checked before the first request.
+ */
+
+/** A branch name as GitHub's ref API wants it: without `refs/heads/`, and not empty. */
+function branchName(value, name) {
+  const named = typeof value === 'string' ? value.trim().replace(/^refs\/heads\//, '') : '';
+  if (named.length === 0) {
+    throw new Error(`${name} has to be a branch name`);
+  }
+  return named;
+}
+
+/** A path inside a repository, from its root: no leading slash, no `.` or `..` segment. */
+function repoFilePath(value) {
+  const named = typeof value === 'string' ? value.trim() : '';
+  if (named.length === 0 || named.startsWith('/') || named.endsWith('/')) {
+    throw new Error(`${JSON.stringify(value)} is not a file path from the repository root, like src/a.txt`);
+  }
+  if (named.split('/').some((part) => part === '' || part === '.' || part === '..' || part === '.git')) {
+    throw new Error(`${JSON.stringify(value)} is not a file path GitHub would take`);
+  }
+  return named;
+}
+
+/** The repository's default branch, which is what a branch or a pull request is made against when none is named. */
+function defaultBranchOf(settings, base) {
+  const name = at(read(settings, { path: base }).json, 'default_branch');
+  if (typeof name !== 'string' || name.length === 0) {
+    throw new Error('GitHub did not say which branch is the default');
+  }
+  return name;
+}
+
+/**
+ * The commit a branch, a tag or a sha names. A branch is looked up as a ref;
+ * anything else - a tag, an abbreviated sha - goes to the commits endpoint,
+ * which resolves them all, so a tag that points at an annotated tag still
+ * gives the commit.
+ */
+function shaOf(settings, base, source) {
+  if (/^[0-9a-f]{40}$/i.test(source)) {
+    return source.toLowerCase();
+  }
+  const branch = call(settings, { path: `${base}/git/ref/heads/${escapedPath(source)}` });
+  if (branch.status < 400) {
+    const sha = at(at(branch.json, 'object'), 'sha');
+    if (typeof sha === 'string') {
+      return sha;
+    }
+  } else if (branch.status !== 404) {
+    throw statusError(branch, `${base}/git/ref/heads`);
+  }
+  const commit = call(settings, { path: `${base}/commits/${escapedPath(source)}` });
+  if (commit.status === 404 || commit.status === 422) {
+    throw new Error(`${source} is not a branch, a tag or a commit in this repository`);
+  }
+  if (commit.status >= 400) {
+    throw statusError(commit, `${base}/commits`);
+  }
+  return at(commit.json, 'sha');
 }
