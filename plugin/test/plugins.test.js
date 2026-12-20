@@ -167,6 +167,11 @@ test('the github plugin declares what the server would accept', async () => {
     'editPull',
     'markReadyForReview',
     'convertToDraft',
+    'createBranch',
+    'writeFiles',
+    'createPullRequest',
+    'updatePullRequest',
+    'mergePullRequest',
   ];
   assert.deepEqual(
     inspected.functions.map((declared) => declared.name),
@@ -10876,4 +10881,287 @@ test('grafana searchDashboards says when the token has no role, where Grafana an
   assert.ok(thrown, 'an empty search by a token with no role was believed');
   assert.match(thrown.message, /no role/);
   assert.match(thrown.message, /Viewer/);
+});
+
+/*
+ * Delivering code: a branch, one commit of several files, a pull request.
+ *
+ * The stub below is GitHub's Git Data API as far as these calls use it - a
+ * repository held in memory, answering the same paths with the same shapes -
+ * so the test follows a whole delivery and then reads the repository back,
+ * rather than asserting on a list of request urls that would pass for a
+ * plugin which never made a commit.
+ */
+function stubbedGithub(initial) {
+  const repo = {
+    default_branch: 'main',
+    branches: { main: 'c0' },
+    commits: { c0: { tree: 't0', message: 'first' } },
+    trees: { t0: { 'README.md': 'b-readme', 'old.txt': 'b-old' } },
+    blobs: { 'b-readme': { content: '# hi', encoding: 'utf-8' }, 'b-old': { content: 'old', encoding: 'utf-8' } },
+    pulls: [],
+    ...initial,
+  };
+  const asked = [];
+  let counter = 0;
+  const next = (prefix) => `${prefix}${++counter}`;
+  const reply = (status, json) => ({ status, headers: {}, body: JSON.stringify(json), json });
+  const R = '/repos/acme/api';
+  const handle = (what) => {
+    asked.push(what);
+    const path = what.url.replace('https://api.github.com', '');
+    const body = what.body;
+    let found;
+    if (what.method === 'GET' && path === R) {
+      return reply(200, { default_branch: repo.default_branch });
+    }
+    if ((found = /^\/repos\/acme\/api\/git\/ref\/heads\/(.+)$/.exec(path)) && what.method === 'GET') {
+      const name = decodeURIComponent(found[1]).replace(/%2F/g, '/');
+      return name in repo.branches
+        ? reply(200, { ref: `refs/heads/${name}`, object: { sha: repo.branches[name] } })
+        : reply(404, { message: 'Not Found' });
+    }
+    if ((found = /^\/repos\/acme\/api\/commits\/(.+)$/.exec(path)) && what.method === 'GET') {
+      const sha = decodeURIComponent(found[1]);
+      return sha in repo.commits ? reply(200, { sha: sha }) : reply(422, { message: 'No commit found for SHA: ' + sha });
+    }
+    if ((found = /^\/repos\/acme\/api\/git\/commits\/(.+)$/.exec(path)) && what.method === 'GET') {
+      return reply(200, { sha: found[1], tree: { sha: repo.commits[found[1]].tree } });
+    }
+    if (what.method === 'POST' && path === `${R}/git/refs`) {
+      const name = body.ref.replace('refs/heads/', '');
+      if (name in repo.branches) {
+        return reply(422, { message: 'Reference already exists' });
+      }
+      repo.branches[name] = body.sha;
+      return reply(201, { ref: body.ref, object: { sha: body.sha } });
+    }
+    if (what.method === 'POST' && path === `${R}/git/blobs`) {
+      const sha = next('b');
+      repo.blobs[sha] = { content: body.content, encoding: body.encoding };
+      return reply(201, { sha: sha });
+    }
+    if (what.method === 'POST' && path === `${R}/git/trees`) {
+      const files = { ...repo.trees[Object.keys(repo.trees).find((key) => key === body.base_tree)] };
+      for (const entry of body.tree) {
+        if (entry.sha === null) delete files[entry.path];
+        else files[entry.path] = entry.sha;
+      }
+      const sha = next('t');
+      repo.trees[sha] = files;
+      repo.lastTree = body.tree;
+      return reply(201, { sha: sha });
+    }
+    if (what.method === 'POST' && path === `${R}/git/commits`) {
+      const sha = next('c');
+      repo.commits[sha] = { tree: body.tree, message: body.message, parents: body.parents };
+      return reply(201, { sha: sha, html_url: `https://github.com/acme/api/commit/${sha}` });
+    }
+    if ((found = /^\/repos\/acme\/api\/git\/refs\/heads\/(.+)$/.exec(path)) && what.method === 'PATCH') {
+      const name = decodeURIComponent(found[1]);
+      if (body.force !== false) return reply(422, { message: 'forced' });
+      repo.branches[name] = body.sha;
+      return reply(200, { ref: `refs/heads/${name}`, object: { sha: body.sha } });
+    }
+    if (what.method === 'POST' && path === `${R}/pulls`) {
+      if (!(body.head in repo.branches)) return reply(422, { message: 'Validation Failed' });
+      const number = repo.pulls.length + 1;
+      repo.pulls.push({ number, title: body.title, body: body.body, draft: body.draft, head: body.head, base: body.base, state: 'open' });
+      return reply(201, {
+        number, draft: body.draft, html_url: `https://github.com/acme/api/pull/${number}`,
+        head: { ref: body.head }, base: { ref: body.base },
+      });
+    }
+    if ((found = /^\/repos\/acme\/api\/pulls\/(\d+)$/.exec(path))) {
+      const pull = repo.pulls[Number(found[1]) - 1];
+      if (what.method === 'PATCH') Object.assign(pull, body);
+      return reply(200, { ...pull, node_id: 'PR_1', html_url: `https://github.com/acme/api/pull/${pull.number}` });
+    }
+    if ((found = /^\/repos\/acme\/api\/pulls\/(\d+)\/merge$/.exec(path)) && what.method === 'PUT') {
+      const pull = repo.pulls[Number(found[1]) - 1];
+      if (pull.draft) return reply(405, { message: 'Pull Request is still a draft' });
+      pull.state = 'closed';
+      repo.lastMerge = body;
+      return reply(200, { merged: true, sha: 'merged1', message: 'Pull Request successfully merged' });
+    }
+    return reply(500, { message: `the stub does not know ${what.method} ${path}` });
+  };
+  return { repo, asked, handle };
+}
+
+async function deliveryTools() {
+  const url = new URL(`../../plugins/github/github.js`, import.meta.url);
+  const { default: Github } = await import(url.href);
+  const plugin = Object.create(Github.prototype);
+  Object.defineProperty(plugin, 'settings', { value: Object.freeze({ github: githubConnection('https://api.github.com', 'ghp_x'), organization: 'acme' }) });
+  const declared = viaConnection(plugin);
+  return (name) => declared.find((one) => one.name === name);
+}
+
+async function withStub(initial, body) {
+  const stub = stubbedGithub(initial);
+  const tool = await deliveryTools();
+  const door = globalThis.orknux.http.request;
+  globalThis.orknux.http.request = stub.handle;
+  try {
+    return await body(stub, tool);
+  } finally {
+    globalThis.orknux.http.request = door;
+  }
+}
+
+test('github delivers code: branch from the default branch, one commit of several files, a pull request, its url', async () => {
+  await withStub({}, (stub, tool) => {
+    const branch = tool('createBranch').run('', 'api', 'feature/x', '');
+    assert.deepEqual(branch, { name: 'feature/x', ref: 'refs/heads/feature/x', sha: 'c0', from: 'main' });
+    assert.equal(stub.repo.branches['feature/x'], 'c0');
+
+    const written = tool('writeFiles').run(
+      '', 'api', 'feature/x', 'Add a, change README, drop old',
+      [
+        { path: 'src/a.txt', content: 'hello\u00e9' },
+        { path: 'README.md', content: '# changed' },
+        { path: 'bin/run.sh', content: 'IyEvYmluL3No', encoding: 'base64', executable: true },
+      ],
+      ['old.txt'],
+    );
+    assert.equal(written.branch, 'feature/x');
+    assert.equal(written.written, 3);
+    assert.equal(written.deleted, 1);
+    assert.equal(written.url, `https://github.com/acme/api/commit/${written.sha}`);
+
+    /* One commit, on top of where the branch was, and the branch now points at it. */
+    assert.equal(stub.repo.branches['feature/x'], written.sha);
+    assert.deepEqual(stub.repo.commits[written.sha].parents, ['c0']);
+    assert.equal(stub.repo.commits[written.sha].message, 'Add a, change README, drop old');
+    assert.equal(stub.repo.branches.main, 'c0', 'the default branch is never touched');
+
+    /* And the tree it made is the old one with those changes. */
+    const tree = stub.repo.trees[stub.repo.commits[written.sha].tree];
+    assert.deepEqual(Object.keys(tree).sort(), ['README.md', 'bin/run.sh', 'src/a.txt']);
+    assert.equal(stub.repo.blobs[tree['src/a.txt']].content, 'hello\u00e9');
+    assert.equal(stub.repo.blobs[tree['README.md']].content, '# changed');
+    assert.equal(stub.repo.blobs[tree['bin/run.sh']].encoding, 'base64');
+    assert.deepEqual(
+      stub.repo.lastTree.map((entry) => [entry.path, entry.mode]),
+      [['src/a.txt', '100644'], ['README.md', '100644'], ['bin/run.sh', '100755'], ['old.txt', '100644']],
+    );
+    assert.equal(stub.repo.lastTree[3].sha, null);
+
+    const pull = tool('createPullRequest').run('', 'api', 'feature/x', '', 'Add a', 'Why.', true);
+    assert.deepEqual(pull, { number: 1, url: 'https://github.com/acme/api/pull/1', draft: true, head: 'feature/x', base: 'main' });
+    assert.equal(stub.repo.pulls[0].base, 'main');
+    assert.equal(stub.repo.pulls[0].body, 'Why.');
+
+    /* Every request carried the connection's credential and nothing else's. */
+    for (const one of stub.asked) {
+      assert.equal(one.headers.authorization, 'Bearer ghp_x');
+    }
+  });
+});
+
+test('github createBranch starts from a named branch, a tag or a sha, and says when there is no such thing', async () => {
+  await withStub({ branches: { main: 'c0', dev: 'c1' }, commits: { c0: { tree: 't0' }, c1: { tree: 't0' }, v1: { tree: 't0' } } }, (stub, tool) => {
+    assert.equal(tool('createBranch').run('', 'api', 'from-dev', 'dev').sha, 'c1');
+    /* A tag is not a head, so it is resolved by the commits endpoint. */
+    assert.equal(tool('createBranch').run('', 'api', 'from-tag', 'v1').sha, 'v1');
+    const sha = 'a'.repeat(40);
+    assert.equal(tool('createBranch').run('', 'api', 'from-sha', sha).sha, sha);
+    assert.throws(() => tool('createBranch').run('', 'api', 'from-nothing', 'nope'), /nope is not a branch, a tag or a commit/);
+    assert.throws(() => tool('createBranch').run('', 'api', 'dev', 'main'), /GitHub answered 422: Reference already exists/);
+    assert.throws(() => tool('createBranch').run('', 'api', '  ', ''), /name has to be a branch name/);
+    /* refs/heads/ is tolerated, since models spell it both ways. */
+    assert.equal(tool('createBranch').run('', 'api', 'refs/heads/spelled', '').name, 'spelled');
+  });
+});
+
+test('github writeFiles refuses a bad request before it writes anything, and never forces the branch', async () => {
+  await withStub({}, (stub, tool) => {
+    const write = tool('writeFiles');
+    assert.throws(() => write.run('', 'api', 'main', 'm', [], []), /nothing to commit/);
+    assert.throws(() => write.run('', 'api', 'main', ' ', [{ path: 'a', content: 'x' }], []), /needs a message/);
+    assert.throws(() => write.run('', 'api', 'main', 'm', [{ path: '../a', content: 'x' }], []), /not a file path/);
+    assert.throws(() => write.run('', 'api', 'main', 'm', [{ path: '/a', content: 'x' }], []), /not a file path/);
+    assert.throws(() => write.run('', 'api', 'main', 'm', [{ path: 'a', content: 'x' }], ['a']), /given twice/);
+    assert.throws(() => write.run('', 'api', 'main', 'm', [{ path: 'a' }], []), /files\[0\] has to be an object/);
+    assert.throws(() => write.run('', 'api', 'main', 'm', [{ path: 'a', content: 'x', encoding: 'rot13' }], []), /utf-8 or base64/);
+    assert.equal(stub.asked.length, 0, 'nothing reached GitHub');
+
+    assert.throws(() => write.run('', 'api', 'ghost', 'm', [{ path: 'a', content: 'x' }], []), /GitHub answered 404: Not Found/);
+    assert.ok(stub.asked.every((one) => one.method === 'GET'), 'a missing branch is found out before anything is created');
+  });
+});
+
+test('github updatePullRequest changes only what was asked, and moves the draft state', async () => {
+  const graphqlSeen = [];
+  await withStub({}, (stub, tool) => {
+    tool('createBranch').run('', 'api', 'f', '');
+    tool('createPullRequest').run('', 'api', 'f', 'main', 'Old', 'kept', false);
+
+    const retitled = tool('updatePullRequest').run('', 'api', 1, 'New title', '', 'keep', 'keep');
+    assert.equal(retitled.title, 'New title');
+    assert.equal(retitled.body, 'kept');
+    assert.equal(stub.asked.filter((one) => one.method === 'PATCH').at(-1).body.title, 'New title');
+    assert.deepEqual(Object.keys(stub.asked.filter((one) => one.method === 'PATCH').at(-1).body), ['title']);
+
+    const closed = tool('updatePullRequest').run('', 'api', 1, '', '', 'closed', 'keep');
+    assert.equal(closed.state, 'closed');
+    assert.throws(() => tool('updatePullRequest').run('', 'api', 1, '', '', 'keep', 'keep'), /nothing to change/);
+    assert.throws(() => tool('updatePullRequest').run('', 'api', 1, '', '', 'merged', 'keep'), /state is open, closed or keep/);
+    assert.throws(() => tool('updatePullRequest').run('', 'api', 1, '', '', 'keep', 'maybe'), /draft is draft, ready or keep/);
+  });
+  /* Draft goes through GraphQL, the way markReadyForReview does. */
+  const stub = stubbedGithub({});
+  const tool = await deliveryTools();
+  const door = globalThis.orknux.http.request;
+  globalThis.orknux.http.request = (what) => {
+    if (what.url === 'https://api.github.com/graphql') {
+      graphqlSeen.push(what.body.query);
+      return { status: 200, headers: {}, body: '{}', json: { data: { markPullRequestReadyForReview: { pullRequest: { isDraft: false, url: 'u' } } } } };
+    }
+    return stub.handle(what);
+  };
+  try {
+    tool('createBranch').run('', 'api', 'f', '');
+    tool('createPullRequest').run('', 'api', 'f', 'main', 'T', '', true);
+    tool('updatePullRequest').run('', 'api', 1, '', '', 'keep', 'ready');
+  } finally {
+    globalThis.orknux.http.request = door;
+  }
+  assert.equal(graphqlSeen.length, 1);
+  assert.match(graphqlSeen[0], /markPullRequestReadyForReview/);
+});
+
+test('github mergePullRequest sends the method, passes on a refusal in GitHub\'s words, and answers the merge sha', async () => {
+  await withStub({}, (stub, tool) => {
+    tool('createBranch').run('', 'api', 'f', '');
+    tool('createPullRequest').run('', 'api', 'f', 'main', 'T', '', true);
+    assert.throws(() => tool('mergePullRequest').run('', 'api', 1, 'squash', '', ''), /GitHub answered 405: Pull Request is still a draft/);
+    stub.repo.pulls[0].draft = false;
+    const merged = tool('mergePullRequest').run('', 'api', 1, 'squash', 'T (#1)', '');
+    assert.deepEqual(merged, { number: 1, merged: true, sha: 'merged1', message: 'Pull Request successfully merged' });
+    assert.deepEqual(stub.repo.lastMerge, { merge_method: 'squash', commit_title: 'T (#1)' });
+    assert.throws(() => tool('mergePullRequest').run('', 'api', 1, 'fast-forward', '', ''), /method is merge, squash or rebase/);
+  });
+});
+
+test('github writing tools refuse a plain HTTP connection, which reaches the plugin as a bare handle', async () => {
+  const url = new URL(`../../plugins/github/github.js`, import.meta.url);
+  const { default: Github } = await import(url.href);
+  const plugin = Object.create(Github.prototype);
+  Object.defineProperty(plugin, 'settings', { value: Object.freeze({}) });
+  const handle = { id: 4, type: 'HTTP' };
+  const files = [{ path: 'a.txt', content: 'x' }];
+  const asked = {
+    createBranch: ['acme', 'api', 'f', ''],
+    writeFiles: ['acme', 'api', 'f', 'm', files, []],
+    createPullRequest: ['acme', 'api', 'f', 'main', 'T', '', false],
+    updatePullRequest: ['acme', 'api', 1, 'T', '', 'keep', 'keep'],
+    mergePullRequest: ['acme', 'api', 1, 'merge', '', ''],
+  };
+  for (const [name, args] of Object.entries(asked)) {
+    const declared = plugin.functions().find((one) => one.name === name);
+    assert.equal(declared.params[0].type, 'connection', `${name} takes the GitHub connection first`);
+    assert.throws(() => declared.run(handle, ...args), /not a GitHub connection of this plugin's kind/, name);
+  }
 });
