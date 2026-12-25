@@ -369,7 +369,7 @@ function answerOf(html) {
 /** Card ids as numbers, said as a sentence when there are none or one is not an id. */
 function cardIdsOf(cardIds) {
   if (!Array.isArray(cardIds) || cardIds.length === 0) {
-    throw new Error('no cardIds were given - dueCards answers the id of each card it lists');
+    throw new Error('no cardIds were given - findCards finds a card by what it says, and dueCards lists what is due; both answer each card\'s id');
   }
   if (cardIds.length > MOST) {
     throw new Error(`that is ${cardIds.length} cards, and one call takes at most ${MOST}`);
@@ -377,7 +377,7 @@ function cardIdsOf(cardIds) {
   return cardIds.map((one) => {
     const id = Number(one);
     if (!Number.isInteger(id) || id <= 0) {
-      throw new Error(`${JSON.stringify(one)} is not a card id - dueCards answers the id of each card it lists`);
+      throw new Error(`${JSON.stringify(one)} is not a card id - findCards and dueCards answer the id of each card`);
     }
     return id;
   });
@@ -678,6 +678,14 @@ export default class Anki extends OrknuxPlugin {
         ],
       }),
       new OrknuxObject({
+        name: 'FoundCards',
+        description: 'The cards a search found.',
+        properties: [
+          { name: 'count', kind: 'number', description: 'How many matched, before limit capped the list.' },
+          { name: 'cards', kind: 'array', of: 'Card', description: 'Capped by limit.' },
+        ],
+      }),
+      new OrknuxObject({
         name: 'SkippedCard',
         description: 'A card that was not answered, and why.',
         properties: [
@@ -714,6 +722,7 @@ export default class Anki extends OrknuxPlugin {
       new OrknuxFunctionTool({ function: 'addNote' }),
       new OrknuxFunctionTool({ function: 'addBasicNotes' }),
       new OrknuxFunctionTool({ function: 'updateNote' }),
+      new OrknuxFunctionTool({ function: 'findCards' }),
       new OrknuxFunctionTool({ function: 'dueCards' }),
       new OrknuxFunctionTool({ function: 'cards' }),
       new OrknuxFunctionTool({ function: 'picture' }),
@@ -811,7 +820,8 @@ due and come back tomorrow exactly as they were.
 
 \`anki_dueCards\` with \`{"anki": 3, "deck": "Spanish"}\` lists the due cards,
 each with its \`cardId\`, its question and its answer. Leave the deck out to
-review everything due.
+review everything due. To find one card by what it says, search with
+\`anki_findCards\` and \`{"anki": 3, "query": "distributed sqlite"}\` instead.
 
 ## One card at a time
 
@@ -1157,9 +1167,43 @@ At the end, say how many cards were reviewed and how many were forgotten.`,
       }),
 
       new OrknuxFunction({
+        name: 'findCards',
+        description:
+          'Finds cards by what they say, with Anki\'s own search syntax, as typed in its browser: distributed ' +
+          'sqlite, "front:*hola*", deck:"Computer Science" tag:databases, is:due, is:suspended. Answers each ' +
+          'matching card, due or not, with its cardId, its noteId and both sides, and count says how many ' +
+          'matched in all; leave limit out for the first 20. To look for one card, use this rather than ' +
+          'reading through dueCards.',
+        params: [
+          {
+            name: 'anki',
+            type: 'connection',
+            description: 'Which Anki to ask: an AnkiConnect connection, which carries its address and key.',
+          },
+          { name: 'query', type: 'string', description: 'Several words find the cards that have them all.' },
+          { name: 'limit', type: 'number', required: false, default: 20 },
+        ],
+        returnType: 'FoundCards',
+        run: (connection, query, limit) => {
+          if (typeof query !== 'string' || query.trim().length === 0) {
+            throw new Error('there is no search to run - an empty search would answer every card Anki has');
+          }
+          const ids = ask(connection, 'findCards', { query: query.trim() });
+          const found = Array.isArray(ids) ? ids : [];
+          const capped = found.slice(0, Math.max(1, Math.min(limit, MOST)));
+          const { known } = capped.length === 0 ? { known: new Map() } : cardsKnown(connection, capped);
+          const budget = { left: MOST_PICTURES };
+          return {
+            count: found.length,
+            cards: capped.filter((id) => known.has(id)).map((id) => cardOf(connection, known.get(id), budget)),
+          };
+        },
+      }),
+
+      new OrknuxFunction({
         name: 'cards',
         description:
-          'Reads cards by their cardId - dueCards answers it: both sides as text, the deck, whether it is ' +
+          'Reads cards by their cardId - findCards and dueCards answer it: both sides as text, the deck, whether it is ' +
           'suspended, and when each of the four answers would show it next. For checking what somebody said ' +
           'against the back before answering the card.',
         params: [

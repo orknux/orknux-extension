@@ -24,6 +24,8 @@ list in a workflow, passed by id from an agent:
   is refused rather than added twice.
 - `addBasicNotes` - several at once, each added or skipped with the reason.
 - `dueCards` - how many cards are due, with both sides of each.
+- `findCards` - cards by what they say, in the same search syntax, due or not,
+  each with the id the calls below take.
 - `cards` - cards by id: both sides, and when each answer would show one next.
 - `picture` - one picture out of Anki's media folder, by its file name.
 - `answerCards` - record how each card went, 1 Again to 4 Easy, as Anki's

@@ -5532,11 +5532,11 @@ test('the anki plugin declares what the server would accept', async () => {
   assert.deepEqual(inspected.capabilities, ['NETWORK_REQUEST']);
   assert.deepEqual(
     inspected.functions.map((declared) => declared.name),
-    ['decks', 'noteTypes', 'findNotes', 'addNote', 'addBasicNotes', 'updateNote', 'dueCards', 'cards', 'picture', 'answerCards', 'suspendCards', 'unsuspendCards', 'sync'],
+    ['decks', 'noteTypes', 'findNotes', 'addNote', 'addBasicNotes', 'updateNote', 'dueCards', 'findCards', 'cards', 'picture', 'answerCards', 'suspendCards', 'unsuspendCards', 'sync'],
   );
   assert.deepEqual(
     inspected.tools.map((declared) => declared.name),
-    ['decks', 'noteTypes', 'findNotes', 'addNote', 'addBasicNotes', 'updateNote', 'dueCards', 'cards', 'picture', 'answerCards', 'suspendCards', 'unsuspendCards', 'sync'],
+    ['decks', 'noteTypes', 'findNotes', 'addNote', 'addBasicNotes', 'updateNote', 'findCards', 'dueCards', 'cards', 'picture', 'answerCards', 'suspendCards', 'unsuspendCards', 'sync'],
   );
   assert.deepEqual(inspected.skills.map((skill) => skill.id), ['anki-cards', 'anki-review']);
 });
@@ -5741,7 +5741,8 @@ function reviewDesk() {
     } else if (body.action === 'answerCards') {
       json = { result: body.params.answers.map((one) => cards.has(one.cardId)), error: null };
     } else if (body.action === 'findCards') {
-      json = { result: [1], error: null };
+      const { query } = body.params;
+      json = { result: query === 'ameliorate' ? [2, 3] : query === 'nothing' ? [] : [1], error: null };
     } else {
       json = { result: true, error: null };
     }
@@ -5777,6 +5778,12 @@ test('anki reads both sides of a card, and the answer without the question above
     assert.deepEqual(call('dueCards').run(anki, '', 20).cards, [
       { cardId: 1, noteId: 10, deck: 'English', question: 'cesspool', answer: 'szambo\nbagno', pictures: [] },
     ]);
+    /* A search answers cards due or not, with the ids the other calls take, and says how many matched past the limit. */
+    const found = call('findCards').run(anki, ' ameliorate ', 1);
+    assert.deepEqual([found.count, found.cards.map((card) => card.cardId), found.cards[0].answer], [2, [2], 'poprawić']);
+    assert.deepEqual(desk.asked.find((one) => one.params?.query === 'ameliorate')?.action, 'findCards');
+    assert.deepEqual(call('findCards').run(anki, 'nothing', 20), { count: 0, cards: [] });
+    assert.throws(() => call('findCards').run(anki, ' ', 20), /there is no search to run/);
     assert.throws(() => call('cards').run(anki, []), /no cardIds were given/);
     assert.throws(() => call('cards').run(anki, ['abc']), /"abc" is not a card id/);
   } finally {
