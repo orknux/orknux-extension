@@ -5532,11 +5532,11 @@ test('the anki plugin declares what the server would accept', async () => {
   assert.deepEqual(inspected.capabilities, ['NETWORK_REQUEST']);
   assert.deepEqual(
     inspected.functions.map((declared) => declared.name),
-    ['decks', 'noteTypes', 'findNotes', 'addNote', 'addBasicNotes', 'updateNote', 'dueCards', 'findCards', 'cards', 'picture', 'answerCards', 'suspendCards', 'unsuspendCards', 'sync'],
+    ['decks', 'noteTypes', 'findNotes', 'addNote', 'addBasicNotes', 'updateNote', 'deleteNotes', 'dueCards', 'findCards', 'cards', 'picture', 'answerCards', 'suspendCards', 'unsuspendCards', 'sync'],
   );
   assert.deepEqual(
     inspected.tools.map((declared) => declared.name),
-    ['decks', 'noteTypes', 'findNotes', 'addNote', 'addBasicNotes', 'updateNote', 'findCards', 'dueCards', 'cards', 'picture', 'answerCards', 'suspendCards', 'unsuspendCards', 'sync'],
+    ['decks', 'noteTypes', 'findNotes', 'addNote', 'addBasicNotes', 'updateNote', 'deleteNotes', 'findCards', 'dueCards', 'cards', 'picture', 'answerCards', 'suspendCards', 'unsuspendCards', 'sync'],
   );
   assert.deepEqual(inspected.skills.map((skill) => skill.id), ['anki-cards', 'anki-review']);
 });
@@ -5700,6 +5700,51 @@ test('anki changes a note it already has, only where it was asked to', async () 
     assert.throws(() => update.run(anki, 17, '', '', { Extra: 'x' }, []), /a Basic note has no field called Extra - it has Front, Back/);
   } finally {
     globalThis.orknux.http.post = front;
+  }
+});
+
+test('anki deletes the notes it was given and says which were not there', async () => {
+  const url = new URL(`../../plugins/anki/anki.js`, import.meta.url);
+  const { default: Anki } = await import(url.href);
+  const remove = Object.create(Anki.prototype).functions().find((one) => one.name === 'deleteNotes');
+  const anki = {
+    id: 2, type: 'HTTP', pluginType: 'anki/ankiconnect', url: 'http://localhost:8765', authType: 'NONE', headers: {},
+  };
+  const held = new Map([[17, 'What is a<br>process?'], [18, 'thread'], [19, 'kept']]);
+  const asked = [];
+  const post = globalThis.orknux.http.post;
+  try {
+    globalThis.orknux.http.post = (where, body) => {
+      asked.push(body.action);
+      let result = null;
+      if (body.action === 'notesInfo') {
+        // An empty object, not an error, for an id it does not have.
+        result = body.params.notes.map((id) => (held.has(id)
+          ? { noteId: id, modelName: 'Basic', tags: [], fields: { Back: { value: 'x', order: 1 }, Front: { value: held.get(id), order: 0 } } }
+          : {}));
+      } else if (body.action === 'deleteNotes') {
+        body.params.notes.forEach((id) => held.delete(id));
+      }
+      const json = { result, error: null };
+      return { status: 200, headers: {}, body: JSON.stringify(json), json };
+    };
+
+    const gone = remove.run(anki, [17, '18', 99, 17]);
+    assert.deepEqual(gone.deleted.map((note) => note.noteId), [17, 18]);
+    assert.match(gone.deleted[0].front, /^What is a\s+process\?$/);
+    assert.deepEqual(gone.missing, [99]);
+    assert.deepEqual([...held.keys()], [19]);
+
+    /* Nothing there: nothing is asked to be deleted. */
+    asked.length = 0;
+    assert.deepEqual(remove.run(anki, [99]), { deleted: [], missing: [99] });
+    assert.deepEqual(asked, ['notesInfo']);
+
+    assert.throws(() => remove.run(anki, []), /no noteIds were given/);
+    assert.throws(() => remove.run(anki, ['all']), /"all" is not a note id/);
+    assert.deepEqual([...held.keys()], [19]);
+  } finally {
+    globalThis.orknux.http.post = post;
   }
 });
 

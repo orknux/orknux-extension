@@ -383,6 +383,23 @@ function cardIdsOf(cardIds) {
   });
 }
 
+/** Note ids as numbers, each once, said as a sentence when there are none or one is not an id. */
+function noteIdsOf(noteIds) {
+  if (!Array.isArray(noteIds) || noteIds.length === 0) {
+    throw new Error('no noteIds were given - findNotes answers the id of each note it finds');
+  }
+  if (noteIds.length > MOST) {
+    throw new Error(`that is ${noteIds.length} notes, and one call takes at most ${MOST}`);
+  }
+  return [...new Set(noteIds.map((one) => {
+    const id = Number(one);
+    if (!Number.isInteger(id) || id <= 0) {
+      throw new Error(`${JSON.stringify(one)} is not a note id - findNotes answers the id of each note`);
+    }
+    return id;
+  }))];
+}
+
 /**
  * cardsInfo for these ids, keyed by id, with the ones Anki does not have.
  *
@@ -594,6 +611,22 @@ export default class Anki extends OrknuxPlugin {
         ],
       }),
       new OrknuxObject({
+        name: 'DeletedNote',
+        description: 'A note that is gone, with every card made from it.',
+        properties: [
+          { name: 'noteId', kind: 'number' },
+          { name: 'front', kind: 'string', description: 'What its first field said, as text.' },
+        ],
+      }),
+      new OrknuxObject({
+        name: 'DeletedNotes',
+        description: 'What deleting notes came to.',
+        properties: [
+          { name: 'deleted', kind: 'array', of: 'DeletedNote' },
+          { name: 'missing', kind: 'array', of: 'number', description: 'Ids Anki has no note for.' },
+        ],
+      }),
+      new OrknuxObject({
         name: 'Picture',
         description: 'A picture on a card, which the text names as [picture: file].',
         properties: [
@@ -722,6 +755,7 @@ export default class Anki extends OrknuxPlugin {
       new OrknuxFunctionTool({ function: 'addNote' }),
       new OrknuxFunctionTool({ function: 'addBasicNotes' }),
       new OrknuxFunctionTool({ function: 'updateNote' }),
+      new OrknuxFunctionTool({ function: 'deleteNotes' }),
       new OrknuxFunctionTool({ function: 'findCards' }),
       new OrknuxFunctionTool({ function: 'dueCards' }),
       new OrknuxFunctionTool({ function: 'cards' }),
@@ -801,6 +835,20 @@ keeps what it has, so to add a line to the back, pass the whole new back.
 \`anki_updateNote\` with
 \`{"anki": 3, "noteId": 1700000000000, "back": "made better; improved<br>PL: poprawiony, ulepszony"}\`
 
+## Taking notes away again
+
+When the person wants notes gone - a batch that was not what they asked for -
+delete them with \`anki_deleteNotes\` and the \`noteId\`s that adding them
+answered, or that \`anki_findNotes\` finds. It takes the cards and their review
+history with it and cannot be undone, so delete only what they asked for, and
+where a search matched more than they named, say what it matched first.
+
+\`anki_deleteNotes\` with
+\`{"anki": 3, "noteIds": [1700000000000, 1700000000001]}\`
+
+To split a card into smaller ones, add the smaller ones first and delete the
+old note once they are in.
+
 Tag what came from one conversation or source with one tag, so the person can
 find and delete the batch if it is not what they wanted. Tell them how many
 cards were added and to which deck.`,
@@ -865,6 +913,7 @@ it once more before the session is over.
 If the card itself is wrong, correct it with \`anki_updateNote\` using its
 \`noteId\`. If the person wants to stop seeing it, \`anki_suspendCards\` with its
 \`cardId\` - it keeps its history and comes back with \`anki_unsuspendCards\`.
+Only when they want it gone for good, \`anki_deleteNotes\` with its \`noteId\`.
 
 At the end, say how many cards were reviewed and how many were forgotten.`,
       }),
@@ -1126,6 +1175,37 @@ At the end, say how many cards were reviewed and how many were forgotten.`,
           }
           const after = ask(connection, 'notesInfo', { notes: [noteId] });
           return noteOf(Array.isArray(after) ? after[0] : held);
+        },
+      }),
+
+      new OrknuxFunction({
+        name: 'deleteNotes',
+        description:
+          'Deletes notes from Anki by their noteIds, with every card made from them and their review history. It ' +
+          'cannot be undone, so only what the person asked to have deleted: a card they only want to stop seeing is ' +
+          'suspendCards. findNotes and findCards answer the noteId. Answers what was deleted, by its front, and the ' +
+          'ids Anki had no note for.',
+        params: [
+          {
+            name: 'anki',
+            type: 'connection',
+            description: 'Which Anki to change: an AnkiConnect connection, which carries its address and key.',
+          },
+          { name: 'noteIds', type: 'array', description: 'The notes to delete, as addBasicNotes and findNotes answer them - not card ids.' },
+        ],
+        returnType: 'DeletedNotes',
+        run: (connection, noteIds) => {
+          const ids = noteIdsOf(noteIds);
+          // deleteNotes answers null whether or not a note was there, so what is there is read first.
+          const infos = ask(connection, 'notesInfo', { notes: ids });
+          const deleted = (Array.isArray(infos) ? infos : [])
+            .filter((info) => typeof at(info, 'noteId') === 'number')
+            .map((info) => ({ noteId: info.noteId, front: plain(noteOf(info).fields[0]?.value ?? '') }));
+          const held = deleted.map((note) => note.noteId);
+          if (held.length > 0) {
+            ask(connection, 'deleteNotes', { notes: held });
+          }
+          return { deleted, missing: ids.filter((id) => !held.includes(id)) };
         },
       }),
 
