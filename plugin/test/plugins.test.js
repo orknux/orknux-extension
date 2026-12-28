@@ -5532,11 +5532,11 @@ test('the anki plugin declares what the server would accept', async () => {
   assert.deepEqual(inspected.capabilities, ['NETWORK_REQUEST']);
   assert.deepEqual(
     inspected.functions.map((declared) => declared.name),
-    ['decks', 'noteTypes', 'findNotes', 'addNote', 'addBasicNotes', 'updateNote', 'deleteNotes', 'dueCards', 'findCards', 'cards', 'picture', 'answerCards', 'suspendCards', 'unsuspendCards', 'sync'],
+    ['decks', 'noteTypes', 'findNotes', 'addNote', 'addBasicNotes', 'updateNote', 'moveToDeck', 'deleteNotes', 'dueCards', 'findCards', 'cards', 'picture', 'answerCards', 'suspendCards', 'unsuspendCards', 'sync'],
   );
   assert.deepEqual(
     inspected.tools.map((declared) => declared.name),
-    ['decks', 'noteTypes', 'findNotes', 'addNote', 'addBasicNotes', 'updateNote', 'deleteNotes', 'findCards', 'dueCards', 'cards', 'picture', 'answerCards', 'suspendCards', 'unsuspendCards', 'sync'],
+    ['decks', 'noteTypes', 'findNotes', 'addNote', 'addBasicNotes', 'updateNote', 'moveToDeck', 'deleteNotes', 'findCards', 'dueCards', 'cards', 'picture', 'answerCards', 'suspendCards', 'unsuspendCards', 'sync'],
   );
   assert.deepEqual(inspected.skills.map((skill) => skill.id), ['anki-cards', 'anki-review']);
 });
@@ -5700,6 +5700,69 @@ test('anki changes a note it already has, only where it was asked to', async () 
     assert.throws(() => update.run(anki, 17, '', '', { Extra: 'x' }, []), /a Basic note has no field called Extra - it has Front, Back/);
   } finally {
     globalThis.orknux.http.post = front;
+  }
+});
+
+test('anki moves notes and cards to a deck, and says where each was', async () => {
+  const url = new URL(`../../plugins/anki/anki.js`, import.meta.url);
+  const { default: Anki } = await import(url.href);
+  const move = Object.create(Anki.prototype).functions().find((one) => one.name === 'moveToDeck');
+  const anki = {
+    id: 2, type: 'HTTP', pluginType: 'anki/ankiconnect', url: 'http://localhost:8765', authType: 'NONE', headers: {},
+  };
+  // Note 17 has two cards; 18 has one, already where it is to go.
+  const held = new Map([
+    [171, { note: 17, deck: 'Chinese' }], [172, { note: 17, deck: 'Chinese::Back' }],
+    [181, { note: 18, deck: 'Signs' }], [191, { note: 19, deck: 'Chinese' }],
+  ]);
+  const asked = [];
+  const post = globalThis.orknux.http.post;
+  try {
+    globalThis.orknux.http.post = (where, body) => {
+      asked.push(body.action);
+      let result = null;
+      if (body.action === 'findCards') {
+        const notes = body.params.query.replace(/^nid:/, '').split(',').map(Number);
+        result = [...held].filter(([, card]) => notes.includes(card.note)).map(([id]) => id);
+      } else if (body.action === 'cardsInfo') {
+        result = body.params.cards.map((id) => (held.has(id) ? { cardId: id, note: held.get(id).note, deckName: held.get(id).deck } : {}));
+      } else if (body.action === 'deckNames') {
+        result = [...new Set([...held.values()].map((card) => card.deck))];
+      } else if (body.action === 'changeDeck') {
+        body.params.cards.forEach((id) => { held.get(id).deck = body.params.deck; });
+      }
+      const json = { result, error: null };
+      return { status: 200, headers: {}, body: JSON.stringify(json), json };
+    };
+
+    assert.deepEqual(move.run(anki, ' Signs ', [17, '18', 99], []), {
+      deck: 'Signs',
+      created: false,
+      moved: [{ cardId: 171, noteId: 17, from: 'Chinese' }, { cardId: 172, noteId: 17, from: 'Chinese::Back' }],
+      already: [181],
+      missingNotes: [99],
+      missingCards: [],
+    });
+    assert.equal(held.get(172).deck, 'Signs');
+    assert.equal(held.get(191).deck, 'Chinese');
+
+    /* One card alone, to a deck that is not there. */
+    const one = move.run(anki, 'New::Deck', [], [191, 999]);
+    assert.equal(one.created, true);
+    assert.deepEqual(one.moved, [{ cardId: 191, noteId: 19, from: 'Chinese' }]);
+    assert.deepEqual(one.missingCards, [999]);
+
+    /* Nothing to move: nothing is changed, and no deck is made. */
+    asked.length = 0;
+    assert.deepEqual(move.run(anki, 'Other', [99], []).moved, []);
+    assert.deepEqual(move.run(anki, 'signs', [18], []).already, [181]);
+    assert.ok(!asked.includes('changeDeck'));
+
+    assert.throws(() => move.run(anki, ' ', [17], []), /no deck was named/);
+    assert.throws(() => move.run(anki, 'Signs', [], []), /nothing to move was given/);
+    assert.throws(() => move.run(anki, 'Signs', ['all'], []), /"all" is not a note id/);
+  } finally {
+    globalThis.orknux.http.post = post;
   }
 });
 
