@@ -23,6 +23,9 @@ list in a workflow, passed by id from an agent:
 - `addNote` - one note, Basic or Cloze or a note type of your own; a duplicate
   is refused rather than added twice.
 - `addBasicNotes` - several at once, each added or skipped with the reason.
+- `moveToDeck` - notes with all their cards, or single cards, to another deck,
+  their review history kept. Makes the deck where there is none, and answers
+  which deck each card came from.
 - `deleteNotes` - notes by id, with their cards and review history; it cannot be
   undone. Answers what was deleted and which ids were not there.
 - `dueCards` - how many cards are due, with both sides of each.

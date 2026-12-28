@@ -736,6 +736,27 @@ export default class Anki extends OrknuxPlugin {
         ],
       }),
       new OrknuxObject({
+        name: 'MovedCard',
+        description: 'A card that is in another deck now, its review history kept.',
+        properties: [
+          { name: 'cardId', kind: 'number' },
+          { name: 'noteId', kind: 'number' },
+          { name: 'from', kind: 'string', description: 'The deck it was in, to move it back to.' },
+        ],
+      }),
+      new OrknuxObject({
+        name: 'MovedCards',
+        description: 'What moving cards to a deck came to.',
+        properties: [
+          { name: 'deck', kind: 'string', description: 'The deck they are in now.' },
+          { name: 'created', kind: 'boolean', description: 'True where there was no such deck and it was made.' },
+          { name: 'moved', kind: 'array', of: 'MovedCard' },
+          { name: 'already', kind: 'array', of: 'number', description: 'Cards that were in that deck to begin with.' },
+          { name: 'missingNotes', kind: 'array', of: 'number', description: 'Note ids Anki has no note for.' },
+          { name: 'missingCards', kind: 'array', of: 'number', description: 'Card ids Anki has no card for.' },
+        ],
+      }),
+      new OrknuxObject({
         name: 'SuspendedCards',
         description: 'The cards a suspend or an unsuspend acted on.',
         properties: [
@@ -755,6 +776,7 @@ export default class Anki extends OrknuxPlugin {
       new OrknuxFunctionTool({ function: 'addNote' }),
       new OrknuxFunctionTool({ function: 'addBasicNotes' }),
       new OrknuxFunctionTool({ function: 'updateNote' }),
+      new OrknuxFunctionTool({ function: 'moveToDeck' }),
       new OrknuxFunctionTool({ function: 'deleteNotes' }),
       new OrknuxFunctionTool({ function: 'findCards' }),
       new OrknuxFunctionTool({ function: 'dueCards' }),
@@ -834,6 +856,20 @@ keeps what it has, so to add a line to the back, pass the whole new back.
 
 \`anki_updateNote\` with
 \`{"anki": 3, "noteId": 1700000000000, "back": "made better; improved<br>PL: poprawiony, ulepszony"}\`
+
+## Moving notes to another deck
+
+\`anki_moveToDeck\` moves notes with all their cards, in one call, and keeps
+their review history - never add them again in the new deck and delete the old
+ones, which loses it. Find them first with \`anki_findNotes\`; its query takes
+\`deck:Spanish\`, \`tag:kanji\` or words.
+
+\`anki_moveToDeck\` with
+\`{"anki": 3, "deck": "Spanish::Verbs", "noteIds": [1700000000000, 1700000000001]}\`
+
+A deck that is not there is made, so take its name from \`anki_decks\` where the
+person means one they have. The answer says which deck each card came from: to
+undo a move, move them back there.
 
 ## Taking notes away again
 
@@ -1175,6 +1211,61 @@ At the end, say how many cards were reviewed and how many were forgotten.`,
           }
           const after = ask(connection, 'notesInfo', { notes: [noteId] });
           return noteOf(Array.isArray(after) ? after[0] : held);
+        },
+      }),
+
+      new OrknuxFunction({
+        name: 'moveToDeck',
+        description:
+          'Moves notes to another deck, with every card made from them, or single cards by their cardId. Their ' +
+          'review history and schedule are kept. findNotes answers noteIds and findCards cardIds; decks lists the ' +
+          'decks there are. A deck that is not there is made, and created says so. Answers each card moved with the ' +
+          'deck it came from, so a move can be undone by moving it back.',
+        params: [
+          {
+            name: 'anki',
+            type: 'connection',
+            description: 'Which Anki to change: an AnkiConnect connection, which carries its address and key.',
+          },
+          { name: 'deck', type: 'string', description: 'Where they go, by its full name; a sub-deck is Parent::Child.' },
+          { name: 'noteIds', type: 'array', required: false, default: [], description: 'Notes to move, with all their cards.' },
+          { name: 'cardIds', type: 'array', required: false, default: [], description: 'Single cards to move, where a note\'s cards are to be in different decks.' },
+        ],
+        returnType: 'MovedCards',
+        run: (connection, deck, noteIds, cardIds) => {
+          const to = String(deck ?? '').trim();
+          if (to === '') {
+            throw new Error('no deck was named - decks lists the ones there are');
+          }
+          const some = (ids) => Array.isArray(ids) && ids.length > 0;
+          if (!some(noteIds) && !some(cardIds)) {
+            throw new Error('nothing to move was given - pass noteIds, as findNotes answers them, or cardIds, as findCards does');
+          }
+          const notes = some(noteIds) ? noteIdsOf(noteIds) : [];
+          const cards = some(cardIds) ? cardIdsOf(cardIds) : [];
+          const made = notes.length === 0 ? [] : ask(connection, 'findCards', { query: `nid:${notes.join(',')}` });
+          const ids = [...new Set([...(Array.isArray(made) ? made : []), ...cards])];
+          const { known, missing } = ids.length === 0 ? { known: new Map(), missing: [] } : cardsKnown(connection, ids);
+
+          const same = (one) => String(one).toLowerCase() === to.toLowerCase(); // Anki's deck names ignore case.
+          const held = [...known.values()].map((info) => ({ cardId: info.cardId, noteId: at(info, 'note'), from: at(info, 'deckName') }));
+          const moved = held.filter((card) => !same(card.from));
+          let created = false;
+          if (moved.length > 0) {
+            const names = ask(connection, 'deckNames');
+            created = !(Array.isArray(names) ? names : []).some(same);
+            // changeDeck makes the deck itself where it is not there.
+            ask(connection, 'changeDeck', { cards: moved.map((card) => card.cardId), deck: to });
+          }
+          const found = new Set(held.map((card) => card.noteId));
+          return {
+            deck: to,
+            created,
+            moved,
+            already: held.filter((card) => same(card.from)).map((card) => card.cardId),
+            missingNotes: notes.filter((id) => !found.has(id)),
+            missingCards: missing,
+          };
         },
       }),
 
